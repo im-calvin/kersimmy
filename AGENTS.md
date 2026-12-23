@@ -42,6 +42,22 @@ starting with the source for queries containing Han characters and the
 translation for other queries. It checks the other side when the first side
 yields no results and reports both occurrences and matching paragraphs.
 
+**Stats** also shows time spent today and a graph of net Chinese
+characters translated for the last 14 local dates. A source paragraph counts
+once the aligned translation reaches it. Keep its one short title, without goals or summaries. Daily
+totals start when this feature is first used and are stored in `state.days`.
+Loading chapters and importing drafts must not count as writing.
+
+The glossary has two lists. **Terms** hold Chinese, English, and a note, and
+underline the source. **Shortcuts** hold a shortcut and its English, such as
+`TTJ` for `Tantai Jin`, and never underline. Both are saved in
+`state.glossary`; only shortcuts have a `shortcut` field. Typing a shortcut in the translation inserts the English, like the em dash replacement, and one
+undo restores the typed text. Matching is case-sensitive and starts at a word
+boundary. Shortcuts with lowercase letters, or that begin a longer shortcut,
+wait for the next space or punctuation. Shortcuts are hosted-only.
+
+The Chinese source pane must never be editable.
+
 The **Read-only** switch on the library page is a per-browser setting
 (`kersimmy-read-only` in browser storage). In that browser, library cards say
 **Read**, and import, restore and book settings are hidden. Hosted drafts open
@@ -51,7 +67,9 @@ scroll and display settings stay in that browser, and remote saves still
 refresh the page. It prevents accidents only; the server does not enforce it.
 `tests/test_read_only.py` covers it.
 
-The hosted glossary is browser-local per book. Underlined Chinese terms show
+The hosted glossary is saved in `state.glossary` and shared by everyone who
+opens the book. Terms from earlier browser-only releases upload on first open;
+the old browser copy is kept. Underlined Chinese terms show
 their English translation and usage note on hover or keyboard focus. Google
 Sheets integration and public glossary sharing remain deferred.
 
@@ -105,6 +123,9 @@ actual browser localStorage. `dist/` alone is not a standalone hosted app.
   markers are drawn outside the editable DOM to preserve native editing and undo.
   Clicking a marked passage opens its notes. The recovery dialog is for detached
   notes. Preserve `draft:comments` and legacy replies in saves, recovery, and exports.
+- `tools/draft_progress.py`: daily character and time tracking and
+  glossary shortcuts, embedded by the draft generator. `web/glossary-poc.js` supplies
+  them through `window.readerShortcuts`.
 - `tools/build_sync.py`: original review renderer with separately stored pasted
   English and chapter/proportional/off sync. Keep saved review data compatible.
 - `tools/reader_theme.py` and `web/theme.js`: shared theme preference logic, reader
@@ -138,7 +159,7 @@ actual browser localStorage. `dist/` alone is not a standalone hosted app.
 - `web/dialogs.js` and `web/dialogs.css`: shared app dialogs, including focus,
   backdrop dismissal and confirmation. Embedded in generated readers.
 - `web/glossary-poc.js` and `web/glossary-poc.css`: hosted glossary editor, source
-  marking, and definition tooltip. Glossary data uses browser storage.
+  marking, and definition tooltip. Terms are saved with the book.
 - `web/illustration.js`: local GIF reading and validation (5 MB/16 MP limits).
 - `tests/server_test.py`: persistence, atomic import, scheduled backups/retention.
 - `tests/original_reader_test.py`: generated reader/import/review, alignment,
@@ -240,13 +261,14 @@ The fourth corpus row item optionally holds this metadata; keep the first three
 items compatible with old generated readers.
 
 Server book records include complete source, optional GIF data URLs, and an
-optional `book.icon` PNG data URL up to 128 × 128 pixels. The library icon and
-the reader GIF are independent and both are included in JSON backups. State
+optional `book.icon` PNG data URL up to 128 × 128 pixels. The library icon is
+also the favicon of that book's hosted pages, with the site icon as fallback.
+The library icon and the reader GIF are independent and both are included in JSON backups. State
 holds drafts, italic ranges, passage comments, positions, offsets, alignment
 groups, times, font size, page size, review text/settings, and legacy storage
 values. Chapter timings are stored in milliseconds. Image updates are separate
-from frequent state writes. Theme, walkthrough dismissal, and the hosted glossary
-stay in browser storage. The Word comment author is saved with the book.
+from frequent state writes. Theme and walkthrough dismissal
+stay in browser storage. The glossary is saved with the book. The Word comment author is saved with the book.
 
 Generated hosted pages use an in-memory `readerStorage` adapter with the original
 key conventions. The file reader continues to use its actual localStorage keys.
@@ -254,6 +276,9 @@ Never silently rename/clear the root file reader's keys. A book backup from
 the original page includes source, drafts, timings, preferences and review data;
 JSON restore and browser-library migration remain available in the library.
 
+Each save carries `state.lastSave`, and recovery keeps the IDs sent since the
+last confirmed save. This lets the reader recognize its own save when the reply
+was lost instead of reporting a conflict. Keep that check on load and on `409`.
 Revision-checked SQLite writes reject conflicting edits. Pending work gets local
 recovery before a server write; preserve this recovery if saving fails. Clean
 pages poll and refresh on remote changes; unsaved/review-editor content blocks
@@ -352,7 +377,8 @@ Alignment and editing tests live in `tests/test_editor.py`. `tests/test_comments
 rendered highlight pixels and native DOCX comment ranges, formatting, and
 authors. `tests/test_glossary_poc.py` checks glossary tooltips and modal
 keyboard behavior. `tests/test_volumes.py` covers import, book settings, and
-deletion confirmation. `tests/test_vocabulary.py` covers Find.
+deletion confirmation. `tests/test_progress.py` covers daily tracking,
+glossary shortcuts, and the locked source pane. `tests/test_vocabulary.py` covers Find.
 Run `.venv/bin/python tests/release_compatibility.py --previous-ref <ref>` against
 the previous production release when changing persistence or release handling.
 The check covers SQLite upgrade and rollback, version-1 JSON restore, and pending

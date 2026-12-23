@@ -165,16 +165,24 @@ def generated_page(book, mode):
 </aside>
 <div class="app-dialog" role="dialog" hidden id="glossary-dialog" aria-labelledby="glossary-title">
   <h2 id="glossary-title">Glossary</h2>
-  <p>Saved for this book in this browser.</p>
+  <h3>Terms</h3>
   <div class="glossary-table">
     <table>
       <thead><tr><th scope="col">Chinese</th><th scope="col">English</th><th scope="col">Usage note</th><th scope="col"></th></tr></thead>
       <tbody id="glossary-terms"></tbody>
     </table>
   </div>
+  <button type="button" class="act" id="glossary-add">Add term</button>
+  <h3>Shortcuts</h3>
+  <div class="glossary-table">
+    <table>
+      <thead><tr><th scope="col">Shortcut</th><th scope="col">English</th><th scope="col"></th></tr></thead>
+      <tbody id="glossary-shortcuts"></tbody>
+    </table>
+  </div>
+  <button type="button" class="act" id="shortcut-add">Add shortcut</button>
   <p id="glossary-status" role="status"></p>
   <div class="glossary-actions">
-    <button type="button" class="act" id="glossary-add">Add term</button>
     <button type="button" class="act" id="glossary-close">Close</button>
   </div>
 </div>
@@ -225,7 +233,8 @@ header[data-save-state="saved"] #reader-save-menu summary::before{background:cur
 :root[data-read-only] #ta{caret-color:transparent}
 header[data-save-state="readonly"] #reader-save-menu summary::before{border-style:dashed}
 </style>'''
-    brand = '<link rel="icon" href="/site-icon.png" type="image/png"><link rel="stylesheet" href="/site-brand.css">'
+    icon = html.escape(book.get('icon') or '/site-icon.png', quote=True)
+    brand = '<link rel="icon" href="' + icon + '" type="image/png"><link rel="stylesheet" href="/site-brand.css">'
     page = page.replace('>← Library</a>', '><img class="site-icon" src="/site-icon.png" alt=""> Library</a>', 1)
     return page.replace('</head>',brand+extra+'</head>').replace(
         '</body>', '<img class="site-corner reader-site-corner" src="/site-icon.png" alt=""></body>', 1)

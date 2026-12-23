@@ -10,6 +10,8 @@
   font-size: 14px;
 }
 #glossary-dialog h2 { margin: 0; font-size: 18px; }
+#glossary-dialog h3 { margin: 1.4rem 0 0; font-size: 15px; }
+#glossary-dialog .glossary-table + button { margin-top: .6rem; }
 #glossary-dialog .glossary-table { overflow-x: auto; }
 #glossary-dialog table { width: 100%; border-collapse: collapse; }
 #glossary-dialog th, #glossary-dialog td {

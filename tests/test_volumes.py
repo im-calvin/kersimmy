@@ -3,6 +3,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -406,5 +407,25 @@ def test_book_icon_and_library_refresh_keep_the_same_card(page, reader_environme
     expect(image).to_have_attribute('src', icon)
 
     card.click(position={'x': 12, 'y': 12})
-    expect(page.locator('link[rel=icon]')).to_have_attribute('href', '/site-icon.png')
+    expect(page.locator('link[rel=icon]')).to_have_attribute('href', re.compile('^data:image/png;base64,'))
     expect(page.locator('.reader-site-corner')).to_be_visible()
+
+
+def test_book_icon_is_the_draft_favicon(page, reader_environment):
+    base = reader_environment['base']
+    book = page.request.post(base + '/api/import', data={'books': [{
+        'book': {'title': 'Favicon book', 'chapters': reader_environment['chapters']}, 'state': {'drafts': {}},
+    }]}).json()[0]
+    favicon = page.locator('link[rel="icon"]')
+    page.goto(f"{base}/books/{book['id']}/draft")
+    expect(favicon).to_have_attribute('href', '/site-icon.png')
+    icon = page.evaluate("""() => {
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 128;
+        return canvas.toDataURL('image/png');
+    }""")
+    response = page.request.put(f"{base}/api/books/{book['id']}/icon", data={'icon': icon})
+    assert response.ok, response.text()
+    for mode in ('draft', 'review'):
+        page.goto(f"{base}/books/{book['id']}/{mode}")
+        expect(favicon).to_have_attribute('href', icon)

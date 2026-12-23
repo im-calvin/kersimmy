@@ -38,8 +38,8 @@ offers a separate proportional mode.
 
 ## Deferred stretch goal: shared glossary
 
-The hosted draft reader has a glossary prototype with user-created terms and
-browser-local storage per book. Google Sheets integration and public sharing
+The hosted draft reader has a glossary prototype with user-created terms
+saved with each book. Google Sheets integration and public sharing
 remain deferred.
 
 Future idea: provide a glossary table that other people can access publicly. Explore two-way

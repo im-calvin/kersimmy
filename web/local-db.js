@@ -28,8 +28,8 @@ export const listBooks = () => read('books');
 export const getBook = id => read('books', id);
 export const getState = async id => ({...emptyState(id), ...await read('states', id)});
 export function emptyState(id) {
-  return {id, revision:0, italics:{}, comments:{}, drafts:{}, current:null, positions:{}, offsets:{}, alignmentGroups:{}, times:{}, fontSize:19, sync:true, smart:true,
-    wordsPerPage:null, reviewEnglish:{}, reviewMode:'chapter', reviewFontSize:19, legacyStorage:{}};
+  return {id, revision:0, italics:{}, comments:{}, drafts:{}, current:null, positions:{}, offsets:{}, alignmentGroups:{}, times:{}, days:{}, fontSize:19, sync:true, smart:true,
+    wordsPerPage:null, reviewEnglish:{}, reviewMode:'chapter', reviewFontSize:19, legacyStorage:{}, glossary:[]};
 }
 export function validateBook(book) {
   if (!book || typeof book.title !== 'string' || !book.title.trim() || !Array.isArray(book.chapters) || !book.chapters.length)
@@ -102,6 +102,16 @@ export function validateState(state, book) {
     for (const [key, value] of Object.entries(state[field] || {})) {
       if (book.chapters.some(c => String(c.no) === key) && Number.isFinite(value)) result[field][key] = value;
     }
+  }
+  for (const [day, entry] of Object.entries(state.days || {})) {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(day) && Number.isSafeInteger(entry?.characters) && Number.isFinite(entry.time) && entry.time >= 0)
+      result.days[day] = {characters:entry.characters, time:entry.time};
+  }
+  for (const term of Array.isArray(state.glossary) ? state.glossary.slice(0, 5000) : []) {
+    const limits = {chinese:200, english:400, shortcut:40, note:1000};
+    result.glossary.push(Object.fromEntries(Object.entries(limits)
+      .filter(([field]) => typeof term?.[field] === 'string')
+      .map(([field, limit]) => [field, term[field].slice(0, limit)])));
   }
   if (book.chapters.some(c => c.no === state.current)) result.current = state.current;
   if (Number.isFinite(state.fontSize)) result.fontSize = Math.max(14, Math.min(30, state.fontSize));

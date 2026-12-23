@@ -25,6 +25,7 @@ from pathlib import Path
 from tlconfig import load_config, parse_source, pick
 from illustration import load_illustration
 import draft_comments
+import draft_progress
 import draft_editor
 import reader_theme
 from chapter_structure import options as chapter_options
@@ -164,13 +165,15 @@ let store=read(), pos=readPos(), cur=+localStorage.getItem(CKEY)||CH[0].no;
 /* per-chapter active time. A gap longer than IDLE is treated as away-from-desk;
    anything shorter counts, because staring at a line is the work. */
 const TKEY='__PFX__draft:time', IDLE=180000;
-let times=readTimes(), lastIn=0;
+let times=readTimes(), lastIn=0, chapterCharacters=0;
 function readTimes(){try{return JSON.parse(localStorage.getItem(TKEY)||'{}')}
   catch(e){return{}}}
 function bumpTime(){
   const now=Date.now();
-  if(lastIn)times[cur]=(times[cur]||0)+Math.min(now-lastIn,IDLE);
+  const elapsed=lastIn?Math.max(0,Math.min(now-lastIn,IDLE)):0;
+  if(elapsed)times[cur]=(times[cur]||0)+elapsed;
   lastIn=now;
+  return elapsed;
 }
 let smart=localStorage.getItem(SKEY)!=='0';
 let dirty=false, timer=null;
@@ -187,6 +190,7 @@ function commit(){
       localStorage.setItem(KEY,JSON.stringify(store));
       localStorage.setItem(PKEY,JSON.stringify(pos));
       localStorage.setItem(TKEY,JSON.stringify(times));
+      localStorage.setItem(DKEY,JSON.stringify(days));
       localStorage.setItem(NKEY,JSON.stringify(comments));
       localStorage.setItem(IKEY,JSON.stringify(italics));
     };
@@ -204,7 +208,7 @@ function commit(){
 }
 function recordEdit(){
   dirty=true; ind.classList.add('dirty'); ind.textContent='unsaved…';
-  bumpTime(); count(); clearTimeout(timer); timer=setTimeout(commit,400);
+  recordDay(bumpTime()); count(); clearTimeout(timer); timer=setTimeout(commit,400);
 }
 function touch(){
   clearReadingHighlight();
@@ -248,7 +252,7 @@ function load(n){
   sel.value=n;
   highlights=[];
   ind.classList.remove('dirty'); ind.textContent=store[n]?'saved':'empty';
-  count();
+  chapterCharacters=translatedCharacters(); count();
   if(syncOn&&ta.value.trim())updateSync(true);
   else document.getElementById('al').textContent='';
 }
@@ -764,6 +768,7 @@ function renderStats(){
     +v+'</div>'+(s?'<div class="s">'+s+'</div>':'')+'</div>';
   document.getElementById('cards').innerHTML=
      card('time on this book',fmtDur(msTotal),'recorded chapter time')
+    +card('time today',fmtDur(days[dayKey()]?.time||0),'on this book')
     +card('english words',wTotal.toLocaleString(),
           bodies.length+(bodies.length===1?' chapter':' chapters')+' drafted')
     +card('chinese translated',cjk.toLocaleString(),
@@ -772,7 +777,7 @@ function renderStats(){
     +card('progress',pct.toFixed(1)+'%',bodies.length+' of '+nCh+' chapters')
     +'__GIF__';
   document.getElementById('bar').innerHTML='<i style="width:'+pct.toFixed(2)+'%"></i>';
-
+  renderDays();
 }
 
 /* ---------- export ---------- */
@@ -860,7 +865,7 @@ function projectSnapshot(){
   const wpp=+localStorage.getItem(WKEY)||__WPP__;
   const book={title:'__PROJ__',sourceName:'',wordsPerPage:wpp,illustration:__ILLUSTRATION_DATA__,
     chapters:corpus.map(row=>({no:row[0],title:row[1],paras:row[2],...row[3]}))};
-  const state={drafts:store,comments:comments,commentAuthor:localStorage.getItem(AUTHOR_KEY)||'',italics:italics,current:cur,positions:pos,offsets:offs,alignmentGroups:alignmentGroups,times:times,
+  const state={drafts:store,comments:comments,commentAuthor:localStorage.getItem(AUTHOR_KEY)||'',italics:italics,current:cur,positions:pos,offsets:offs,alignmentGroups:alignmentGroups,times:times,days:days,
     fontSize:parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--fs'))||19,
     smart:smart,sync:syncOn,wordsPerPage:wpp,
     reviewEnglish:readJSON('__PFX__sync:en',{}),
@@ -1172,6 +1177,8 @@ PAGE = """<!DOCTYPE html>
   <div class="body">
     <div class="cards" id="cards"></div>
     <div id="bar"></div>
+    <h2 id="days-title">Chinese characters per day</h2>
+    <ol id="days" aria-labelledby="days-title"></ol>
   </div>
 </div>
 <script src="corpus.js"></script>
@@ -1198,7 +1205,7 @@ ALIGNMENT_DIALOG = """<div class="app-dialog" role="dialog" hidden id="alignment
 def render_page(cfg, chapters, illustration=None):
     """Render the same drafting surface for a local file or the Python service."""
     payload = json.dumps(chapters, ensure_ascii=False).replace('<', '\\u003c')
-    js = JS.replace('(function init(){', draft_editor.JS + '\n' + draft_comments.JS + '\n(function init(){')
+    js = JS.replace('(function init(){', draft_editor.JS + '\n' + draft_comments.JS + '\n' + draft_progress.JS + '\n(function init(){')
     inline_alignment = cfg.get('inline_alignment', False)
     js = js.replace('__ALIGN_IN_PANES__', json.dumps(inline_alignment))
     js = js.replace('__CHAPTERS__', payload)
@@ -1209,7 +1216,7 @@ def render_page(cfg, chapters, illustration=None):
     gif = ('<div id="gifcell"><img src="{}" alt=""></div>'.format(html.escape(cfg['illustration'], quote=True)) if cfg.get('illustration') else '')
     js = js.replace("'__PROJ__ draft backup · '", json.dumps(cfg['project'] + ' draft backup · ', ensure_ascii=False).replace('<', '\\u003c'))
     js = js.replace('__GIF__', gif)
-    return PAGE.replace('<script src="corpus.js"></script>', draft_comments.HTML + '<script src="corpus.js"></script>').format(css=reader_theme.CSS + CSS + draft_comments.CSS + draft_editor.CSS, js=js,
+    return PAGE.replace('<script src="corpus.js"></script>', draft_comments.HTML + '<script src="corpus.js"></script>').format(css=reader_theme.CSS + CSS + draft_comments.CSS + draft_editor.CSS + draft_progress.CSS, js=js,
             theme_script=reader_theme.SCRIPT, theme_control=reader_theme.CONTROL,
             dialog_css=(Path(__file__).resolve().parent.parent / 'web/dialogs.css').read_text(encoding='utf-8'),
             dialog_script=(Path(__file__).resolve().parent.parent / 'web/dialogs.js').read_text(encoding='utf-8'),

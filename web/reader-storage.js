@@ -39,8 +39,8 @@ window.readerStart = async function(config, startOriginal) {
   const key='original-reader-pending:'+config.id;
   const offlineCopy=config.mode==='draft'?window.readerOffline?.(config.id):null;
   let state,book,revision,memory={},pending=false,blocked=false,saving=false,timer,generation=0,suppress=false,batchDepth=0,batchChanged=false;
-  let offline=false,conflicted=false,recoveryValue=null;
-  const defaults={italics:{},comments:{},drafts:{},positions:{},offsets:{},alignmentGroups:{},times:{},current:null,fontSize:19,smart:false,sync:true,wordsPerPage:null,reviewEnglish:{},reviewMode:'chapter',reviewFontSize:19,legacyStorage:{}};
+  let offline=false,conflicted=false,recoveryValue=null,sent=[];
+  const defaults={italics:{},comments:{},drafts:{},positions:{},offsets:{},alignmentGroups:{},times:{},days:{},current:null,fontSize:19,smart:false,sync:true,wordsPerPage:null,reviewEnglish:{},reviewMode:'chapter',reviewFontSize:19,legacyStorage:{},glossary:[]};
   const saveLabels={saved:'Saved',saving:'Saving',offline:'Offline',error:'Save error',readonly:'Read-only'};
   const show=(text,error=false,phase='saved')=>{
     status.textContent=text;
@@ -69,7 +69,8 @@ window.readerStart = async function(config, startOriginal) {
   function populate() {
     const p=config.prefix;
     memory={};
-    for(const [field,suffix] of [['italics','draft:italics'],['comments','draft:comments'],['drafts','draft:en'],['positions','draft:pos'],['offsets','draft:off'],['alignmentGroups','draft:alignment-groups'],['times','draft:time'],['reviewEnglish','sync:en']])memory[p+suffix]=JSON.stringify(state[field]||{});
+    for(const [field,suffix] of [['italics','draft:italics'],['comments','draft:comments'],['drafts','draft:en'],['positions','draft:pos'],['offsets','draft:off'],['alignmentGroups','draft:alignment-groups'],['times','draft:time'],['days','draft:days'],['reviewEnglish','sync:en']])memory[p+suffix]=JSON.stringify(state[field]||{});
+    memory[p+'draft:glossary']=JSON.stringify(state.glossary||[]);
     memory[p+'draft:comment-author']=typeof state.commentAuthor==='string'?state.commentAuthor:'';
     memory[p+'draft:cur']=String(state.current ?? book.chapters[0].no);
     memory[p+'draft:fs']=(state.fontSize||19)+'px';memory[p+'draft:smart']='0';
@@ -78,16 +79,27 @@ window.readerStart = async function(config, startOriginal) {
   }
   function snapshot() {
     const p=config.prefix, result={...state};
-    for(const [field,suffix] of [['italics','draft:italics'],['comments','draft:comments'],['drafts','draft:en'],['positions','draft:pos'],['offsets','draft:off'],['alignmentGroups','draft:alignment-groups'],['times','draft:time'],['reviewEnglish','sync:en']])result[field]=JSON.parse(memory[p+suffix]||'{}');
+    for(const [field,suffix] of [['italics','draft:italics'],['comments','draft:comments'],['drafts','draft:en'],['positions','draft:pos'],['offsets','draft:off'],['alignmentGroups','draft:alignment-groups'],['times','draft:time'],['days','draft:days'],['reviewEnglish','sync:en']])result[field]=JSON.parse(memory[p+suffix]||'{}');
+    result.glossary=JSON.parse(memory[p+'draft:glossary']||'[]');
     result.commentAuthor=memory[p+'draft:comment-author']||'';
     result.current=Number(memory[p+'draft:cur']);result.fontSize=parseFloat(memory[p+'draft:fs']);
     result.sync=memory[p+'draft:sync']!=='0';result.smart=false;result.wordsPerPage=Number(memory[p+'draft:wpp']);
     result.reviewMode=memory[p+'sync:mode'];result.reviewFontSize=parseFloat(memory[p+'sync:fs']);
     return result;
   }
+  // A save can reach the server while its reply is lost, for example when the
+  // tab closes. Recognize that save instead of reporting another device.
+  const sorted=value=>Array.isArray(value)?value.map(sorted):value&&typeof value==='object'
+    ?Object.fromEntries(Object.keys(value).sort().map(name=>[name,sorted(value[name])])):value;
+  const content=value=>{const {id,revision,lastSave,...rest}={...defaults,...value};return JSON.stringify(sorted(rest))};
+  function ownSave(remote,local) {
+    // An earlier release may copy lastSave forward, so its revision must match.
+    return !!remote.lastSave&&remote.lastSave.revision===remote.revision&&sent.includes(remote.lastSave.id)
+      ||content(remote)===content(local);
+  }
   function recover() {
     try {
-      const value=JSON.stringify({state:snapshot(),revision});
+      const value=JSON.stringify({state:snapshot(),revision,sent});
       localStorage.setItem(key,value);
       recoveryValue=value;
       return true;
@@ -118,19 +130,26 @@ window.readerStart = async function(config, startOriginal) {
   async function save() {
     clearTimeout(timer);
     if(saving||blocked||!pending)return;
-    saving=true;const version=generation, payload=snapshot();
+    saving=true;const version=generation;
+    const lastSave={id:Date.now().toString(36)+Math.random().toString(36).slice(2),revision:revision+1};
+    const payload={...snapshot(),lastSave};
+    sent=[...sent.slice(-19),lastSave.id];recover();
     try {
       const result=await request('books/'+config.id+'/state','PUT',{state:payload,expectedRevision:revision});
-      revision=result.revision;state={...payload,revision};
+      revision=result.revision;state={...payload,revision};sent=[];
       offline=false;
       let cached=true;
       if(offlineCopy){
         recover();
         cached=await offlineCopy.remember(state).then(()=>true,()=>false);
       }
-      if(version===generation){pending=false;if(cached)clearRecovery();show('Synced to server');}
+      if(version===generation){pending=false;if(cached)clearRecovery();show('Synced to server');window.dispatchEvent(new Event('reader-synced'));}
       else recover();
     } catch(e) {
+      if(e.conflict){
+        const remote=await request('books/'+config.id+'/state').catch(()=>null);
+        if(remote&&ownSave(remote,payload)){revision=remote.revision;recover();return}
+      }
       conflicted=!!e.conflict;
       blocked=conflicted || !e.retry;offline=!!e.retry;
       show(e.message,true);recover();
@@ -221,7 +240,9 @@ window.readerStart = async function(config, startOriginal) {
       // newer revision while leaving the original revision inside the state.
       if(Number.isSafeInteger(saved.state.revision))revision=Math.min(revision,saved.state.revision);
       state={...defaults,...saved.state};pending=true;
+      sent=Array.isArray(saved.sent)?saved.sent:[];
       conflicted=offline?revision<serverRevision:revision!==serverRevision;
+      if(conflicted&&ownSave(data.state,saved.state)){revision=serverRevision;conflicted=false}
       blocked=conflicted;
     }
     populate();
@@ -235,6 +256,7 @@ window.readerStart = async function(config, startOriginal) {
     else if(offline){offlineStatus.hidden=false;show('Offline. Changes are saved on this device.');}
     else if(saved)save();
     else show('Synced to server');
+    window.readerLoaded=true;window.dispatchEvent(new Event('reader-loaded'));
     // Original commit writes through the adapter; input recovery closes the
     // original 400 ms debounce window without replacing original editor logic.
     const editor=document.getElementById('ta');

@@ -1,3 +1,4 @@
+name: kersimmy
 services:
   reader:
     build: .

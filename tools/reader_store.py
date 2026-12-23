@@ -170,6 +170,23 @@ def validate(book, state):
                     or not 1 <= group[0] <= group[1] <= lengths[chapter]):
                 raise ValueError('Invalid paragraph alignment range')
 
+    days = state.get('days', {})
+    if not isinstance(days, dict) or any(
+            not re.fullmatch(r'\d{4}-\d{2}-\d{2}', day) or not isinstance(entry, dict)
+            or type(entry.get('characters', 0)) is not int
+            or type(entry.get('time')) not in (int, float) or entry['time'] < 0
+            for day, entry in days.items()):
+        raise ValueError('Invalid daily progress')
+
+    glossary = state.get('glossary', [])
+    limits = {'chinese': 200, 'english': 400, 'shortcut': 40, 'note': 1000}
+    if not isinstance(glossary, list) or len(glossary) > 5000 or any(
+            not isinstance(term, dict)
+            or any(not isinstance(term.get(field, ''), str) or len(term.get(field, '')) > limit
+                   for field, limit in limits.items())
+            for term in glossary):
+        raise ValueError('Invalid glossary')
+
     italics = state.get('italics', {})
     if not isinstance(italics, dict):
         raise ValueError('Invalid italic formatting')
