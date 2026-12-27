@@ -94,10 +94,16 @@ button.act{border:1px solid var(--line);background:var(--control)}
 #draft-help .actions{display:flex;align-items:center;justify-content:flex-end;gap:.5rem}
 #draft-help button{color:var(--ink)}
 #ta{flex:1;width:100%;border:0;outline:0;resize:none;background:var(--surface);
-  padding:1.7rem 1.7rem 40vh;font-family:"Iowan Old Style",Georgia,serif;
+  /* Eight lines of space below the text, both when scrolled to the end and while typing. */
+  --end-space:calc(var(--fs)*1.7*8);
+  padding:1.7rem 1.7rem min(40vh + var(--end-space),70vh);
+  scroll-padding-bottom:min(var(--end-space),40%);
+  font-family:"Iowan Old Style",Georgia,serif;
   font-size:var(--fs);line-height:1.7;color:var(--ink)}
 #ta::placeholder{color:var(--placeholder)}
 #ta::highlight(translation-reading){background:var(--reading)}
+#cn:focus{outline:0}
+#cn ::highlight(find-match),#ta::highlight(find-match),#hits mark{background:var(--accent-line);color:#1d1a14}
 #foot{height:30px;display:flex;align-items:center;gap:.8rem;padding:0 .9rem;
   border-top:1px solid var(--line);font-size:11.5px;color:var(--dim);
   background:var(--bg)}
@@ -118,6 +124,9 @@ button.act{border:1px solid var(--line);background:var(--control)}
 #verdict.recur{color:var(--accent)}
 #hits{flex:1;overflow-y:auto;border-top:1px solid var(--line);padding-top:.6rem}
 #hits .h{display:flex;gap:.8rem;padding:.4rem 0;border-bottom:1px solid var(--line)}
+#hits [data-hit]{cursor:pointer}
+#hits .h[data-hit]:hover{background:var(--hover)}
+#hits mark{border-radius:2px}
 #hits .ref{flex:0 0 5.6rem;font-size:11.5px;color:var(--dim);
   font-variant-numeric:tabular-nums;padding-top:.2rem}
 #hits .tx{flex:1;font-family:"Songti SC","Noto Serif CJK SC",serif;
@@ -241,8 +250,10 @@ function load(n){
   cn.innerHTML=(c.volume?'<div class="volume">'+esc(c.volume)+'</div>':'')+'<h2>第'+(c.number??c.no)+'章 '+esc(c.title)+'</h2>'
     + c.paras.map((p,i)=>'<p id="c'+c.no+'p'+(i+1)+'">'+esc(p)+'</p>').join('');
   sourceScrollTarget=null;
+  foundInSource=false;
   cn.scrollTop=pos[n]||0;
   clearReadingHighlight();
+  clearFound();
   currentEnglish=1;
   ta.value=store[n]||'';
   englishScrollTop=ta.scrollTop;
@@ -316,7 +327,7 @@ function toggleSmart(){
 const YKEY='__PFX__draft:sync', OKEY='__PFX__draft:off', GKEY='__PFX__draft:alignment-groups';
 let syncOn=localStorage.getItem(YKEY)!=='0';
 let offs=readOffs(), alignmentGroups={}, highlights=[], raf=0;
-let englishScrollTop=ta.scrollTop, scrollPending=false, readingEnglish=null, currentEnglish=1;
+let englishScrollTop=ta.scrollTop, scrollPending=false, readingEnglish=null, currentEnglish=1, foundInSource=false;
 try{alignmentGroups=JSON.parse(localStorage.getItem(GKEY)||'{}')||{}}catch{}
 function saveAlignmentGroups(){localStorage.setItem(GKEY,JSON.stringify(alignmentGroups))}
 function orderedAlignmentGroups(){
@@ -411,7 +422,8 @@ function caretInView(pane=ta.getBoundingClientRect()){
   if(!hasEditorSelection())return false;
   const offset=ta.selectionStart, snapshot=editorSnapshot();
   const range=editorRange(offset,offset,snapshot);
-  const container=range.startContainer;
+  // An empty last line resolves to the editor itself, so measure that line.
+  const container=range.startContainer===ta?ta.lastElementChild||ta:range.startContainer;
   const box=range.getClientRects()[0]||(container!==ta&&container.nodeType===1?container.getBoundingClientRect():null);
   return !!box&&box.bottom>pane.top&&box.top<pane.bottom;
 }
@@ -507,7 +519,8 @@ function tick(fromScroll){
 ta.addEventListener('keyup',()=>{clearReadingHighlight();tick(false)});
 ta.addEventListener('click',()=>{clearReadingHighlight();tick(false)});
 ta.addEventListener('scroll',()=>{
-  if(readingEnglish!==null&&ta.scrollTop===englishScrollTop)return;
+  if((readingEnglish!==null||foundInSource)&&ta.scrollTop===englishScrollTop)return;
+  foundInSource=false;
   readingEnglish=null;
   tick(true);
 },{passive:true});
@@ -695,7 +708,89 @@ function findMatches(corpus,query,translation){
   }
   return results;
 }
-let findLimit=40;
+let findLimit=40, findResults=[], findQuery='', findTranslation=false;
+/* Number the matches so a click can open one exact occurrence. */
+function markMatches(paragraph,hit,linked){
+  return paragraph.split(findQuery).map(esc).reduce((html,part,n)=>
+    html+'<mark'+(linked?' role="button" tabindex="0" data-hit="'+hit+'" data-match="'+(n-1)+'"':'')
+      +'>'+esc(findQuery)+'</mark>'+part);
+}
+function showFound(range){
+  if(!globalThis.CSS?.highlights||!globalThis.Highlight)return;
+  const found=new Highlight(range);
+  found.priority=1; // Paint above the paragraph's reading highlight.
+  CSS.highlights.set('find-match',found);
+}
+function clearFound(){globalThis.CSS?.highlights?.delete('find-match')}
+function matchOffset(text,match){
+  let offset=text.indexOf(findQuery);
+  while(match-->0)offset=text.indexOf(findQuery,offset+findQuery.length);
+  return offset;
+}
+function sourceTextRange(paragraph,start,end){
+  const range=document.createRange(), walker=document.createTreeWalker(paragraph,NodeFilter.SHOW_TEXT);
+  let position=0,node;
+  while((node=walker.nextNode())){
+    const next=position+node.data.length;
+    if(start>=position&&start<next)range.setStart(node,start-position);
+    if(end>position&&end<=next){range.setEnd(node,end-position);break}
+    position=next;
+  }
+  return range;
+}
+function scrollToFound(pane,range){
+  pane.scrollTo({top:pane.scrollTop+range.getBoundingClientRect().top
+    -pane.getBoundingClientRect().top-pane.clientHeight*.3,behavior:'instant'});
+}
+function openMatch(hit,match){
+  const [no,number]=findResults[hit];
+  if(!closeComments(false,true,()=>openMatch(hit,match)))return;
+  document.getElementById('find').classList.remove('on');
+  if(no!==cur)load(no);
+  clearReadingHighlight();
+  sourceScrollTarget=null;
+  if(findTranslation){
+    const snapshot=editorSnapshot();
+    const line=[...translationLines(snapshot.text)].find(line=>line.english===number);
+    if(!line)return;
+    const start=line.start+matchOffset(snapshot.text.slice(line.start,line.end),match);
+    ta.focus({preventScroll:true});
+    ta.setSelectionRange(start,start);
+    const range=editorRange(start,start+findQuery.length,snapshot);
+    scrollToFound(ta,range);
+    englishScrollTop=ta.scrollTop;
+    updateSync(true);
+    showFound(range);
+    return;
+  }
+  const paragraph=document.getElementById('c'+no+'p'+number);
+  const start=matchOffset(paragraph.textContent,match);
+  cn.focus({preventScroll:true});
+  foundInSource=true;
+  if(syncOn){
+    setSourceHighlights([paragraph]);
+    document.getElementById('al').textContent='';
+    readMatchingTranslation(number);
+  }
+  englishScrollTop=ta.scrollTop;
+  scrollPending=false;
+  if(raf){cancelAnimationFrame(raf);raf=0}
+  scrollToFound(cn,sourceTextRange(paragraph,start,start+findQuery.length));
+  // The glossary underlines replace a new chapter's text nodes first.
+  queueMicrotask(()=>showFound(sourceTextRange(paragraph,start,start+findQuery.length)));
+}
+function openHit(event){
+  const target=event.target.closest('[data-hit]');
+  if(!target||(event.type==='click'&&!getSelection().isCollapsed))return;
+  event.preventDefault();
+  openMatch(+target.dataset.hit,+(target.dataset.match||0));
+}
+document.getElementById('hits').addEventListener('click',openHit);
+document.getElementById('hits').addEventListener('keydown',event=>{
+  if(event.key==='Enter'||event.key===' ')openHit(event);
+});
+for(const pane of [cn,ta])pane.addEventListener('pointerdown',clearFound);
+ta.addEventListener('input',clearFound);
 function runFind(more=false){
   if(more!==true)findLimit=40;
   else findLimit+=40;
@@ -711,6 +806,7 @@ function runFind(more=false){
     translation=!translation;
     results=findMatches(C,q,translation);
   }
+  findResults=results;findQuery=q;findTranslation=translation;
   const count=results.length;
   const matches=results.reduce((total,hit)=>total+hit[3],0);
   const chapters=new Set(results.map(hit=>hit[0])).size;
@@ -719,9 +815,9 @@ function runFind(more=false){
   V.textContent=count?matches+(matches===1?' match':' matches')+' in '+count+' '+side+(count===1?' paragraph':' paragraphs')
     +' across '+chapters+(chapters===1?' chapter.':' chapters.'):'No matches in the source or translation.';
   const CAP=findLimit;
-  R.innerHTML=results.slice(0,CAP).map(h=>
-    '<div class="h"><div class="ref">'+esc(chapterReference(h[0]))+' &para;'+h[1]+'</div>'
-    +'<div class="tx">'+esc(h[2])+'</div></div>').join('')
+  R.innerHTML=results.slice(0,CAP).map((h,hit)=>
+    '<div class="h"'+(chap(h[0])?' data-hit="'+hit+'"':'')+'><div class="ref">'+esc(chapterReference(h[0]))+' &para;'+h[1]+'</div>'
+    +'<div class="tx">'+markMatches(h[2],hit,!!chap(h[0]))+'</div></div>').join('')
     +(results.length>CAP?'<div class="more">…and '+(results.length-CAP)
       +' more. <button type="button" onclick="runFind(true)">show more</button></div>':'');
 }
@@ -1105,7 +1201,7 @@ PAGE = """<!DOCTYPE html>
     title="Find across the book (Cmd+Shift+F, uses your selection)">find</button>
 </header>
 <div id="wrap">
-  <div id="cn"></div>
+  <div id="cn" tabindex="-1"></div>
   <div id="pane">
     <div id="ta" contenteditable="true" role="textbox" aria-label="Translation" aria-multiline="true" spellcheck="true"></div>
     <div id="comment-marks" aria-hidden="true"></div>

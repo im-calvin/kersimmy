@@ -41,6 +41,12 @@ backups store chapter times in `state.times`. Find searches the whole book,
 starting with the source for queries containing Han characters and the
 translation for other queries. It checks the other side when the first side
 yields no results and reports both occurrences and matching paragraphs.
+Clicking a result opens its chapter, scrolls to the exact match, and highlights
+it until the next click or edit. Translation matches also place the caret there.
+Jumping never changes the draft or its alignment.
+
+Keep about eight lines of space below the caret while typing at the end of the
+translation, and more when scrolled to the end.
 
 **Stats** also shows time spent today and a graph of net Chinese
 characters translated for the last 14 local dates. A source paragraph counts

@@ -538,3 +538,22 @@ def test_scroll_handoff_skips_blank_lines_and_highlights_visible_english(page, r
       return editor.selectionStart>start && rect?.bottom>pane.top && rect?.top<pane.bottom;
     }""", arg={'start': start})
     expect(page.locator('#al')).to_have_text('中文 3 ↔ EN 3')
+
+
+def test_space_below_the_translation(reader):
+    page = reader['page']
+    editor = page.locator('#ta')
+    text = '\n'.join(f'Paragraph {n}.' for n in range(60))
+    editor.fill(text)
+    editor.evaluate('node => {node.focus(); node.setSelectionRange(1e6, 1e6)}')
+    space = '''node => (node.getBoundingClientRect().bottom - node.lastElementChild.getBoundingClientRect().bottom)
+        / parseFloat(getComputedStyle(node).lineHeight)'''
+    # New lines at the end keep the caret there, with room below it.
+    for _ in range(12):
+        page.keyboard.press('Enter')
+        page.keyboard.type('xy', delay=30)
+    expect(editor).to_have_js_property('value', text + '\nxy' * 12)
+    page.wait_for_timeout(300)
+    assert editor.evaluate(space) >= 7
+    editor.evaluate('node => node.scrollTop = node.scrollHeight')
+    assert editor.evaluate(space) >= 12
