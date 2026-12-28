@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 from build_web import build
 from reader_server import Handler
+from reader_live import Live
 from reader_store import Store
 from tlconfig import load_config, parse_source
 
@@ -37,7 +38,7 @@ def reader_environment(tmp_path_factory):
                    capture_output=True, text=True)
     site = build(directory / 'site', include_current=False)
     store = Store(directory / 'data')
-    server = ThreadingHTTPServer(('127.0.0.1', 0), partial(Handler, store=store, directory=str(site)))
+    server = ThreadingHTTPServer(('127.0.0.1', 0), partial(Handler, store=store, live=Live(), directory=str(site)))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:

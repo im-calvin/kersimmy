@@ -110,11 +110,12 @@ that draft without a connection using the same browser and address. The library
 and imports require a connection. Draft changes stay on the device until the
 status reads **Synced to server**.
 
-Clean pages refresh when another device saves. If there are pending edits, the
-server compares the book revision and rejects an older write. Your local draft
-stays open across refreshes. **Download recovery backup** preserves the local
-copy as JSON. **Use server version** discards the pending edits after you confirm
-and reloads the latest saved draft.
+Other people's saves appear without a reload. One person edits a chapter at a
+time; **Take over** makes it yours after their last typing is saved. If a chapter
+changed in two places, for example while you were offline, your version stays on
+this device. Choose **Keep mine** or **Use other version** in that chapter.
+Comments from both sides are kept. **Download recovery backup** saves your copy
+as JSON.
 
 Existing SQLite data and web-library JSON backups remain supported. Book links
 from the old web reader redirect to the original generated reader. Import browser

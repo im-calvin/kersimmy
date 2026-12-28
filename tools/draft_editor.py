@@ -68,6 +68,13 @@ function editorSetSelection(start,end){
   const selection=getSelection();selection.removeAllRanges();selection.addRange(range);
   editorSelection=[start,end];updateItalicButton();
 }
+/* Focus alone puts the caret at the start of the chapter, and sync follows it
+   there. Return to the last caret without scrolling. */
+function focusEditor(){
+  const [start,end]=editorSelection;
+  ta.focus({preventScroll:true});
+  editorSetSelection(start,end);
+}
 function editorRange(start,end,snapshot){
   const point=offset=>{
     for(const run of snapshot.textNodes)if(offset>=run.start&&offset<=run.end)return [run.node,offset-run.start];

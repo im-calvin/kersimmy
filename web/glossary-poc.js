@@ -228,6 +228,17 @@ function markGlossaryTerms() {
 }
 new MutationObserver(markGlossaryTerms).observe(source, {childList:true});
 dialog.addEventListener('close', markGlossaryTerms);
+// Someone else changed the glossary. Keep the field being filled in focused.
+window.addEventListener('reader-glossary', () => {
+  terms = read();
+  markGlossaryTerms();
+  if (!dialog.open) return;
+  const field = dialog.contains(document.activeElement) ? document.activeElement : null;
+  const label = field?.getAttribute('aria-label'), caret = field?.selectionStart;
+  render();
+  const again = label && [...dialog.querySelectorAll('input')].find(input => input.getAttribute('aria-label') === label);
+  if (again) { again.focus(); again.setSelectionRange(caret, caret); }
+});
 function start() {
   uploadBrowserTerms();
   markGlossaryTerms();

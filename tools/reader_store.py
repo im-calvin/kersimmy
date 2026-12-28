@@ -170,13 +170,24 @@ def validate(book, state):
                     or not 1 <= group[0] <= group[1] <= lengths[chapter]):
                 raise ValueError('Invalid paragraph alignment range')
 
-    days = state.get('days', {})
-    if not isinstance(days, dict) or any(
-            not re.fullmatch(r'\d{4}-\d{2}-\d{2}', day) or not isinstance(entry, dict)
-            or type(entry.get('characters', 0)) is not int
-            or type(entry.get('time')) not in (int, float) or entry['time'] < 0
-            for day, entry in days.items()):
-        raise ValueError('Invalid daily progress')
+    validate_days(state.get('days', {}))
+    # Everyone but the owner keeps a place, settings and totals of their own.
+    people = state.get('people', {})
+    if not isinstance(people, dict) or any(not isinstance(record, dict) for record in people.values()):
+        raise ValueError('Invalid personal settings')
+    for record in people.values():
+        validate_days(record.get('days', {}))
+        for field in ('positions', 'times'):
+            values = record.get(field, {})
+            if not isinstance(values, dict) or any(type(value) not in (int, float) for value in values.values()):
+                raise ValueError('Invalid personal settings')
+    if not isinstance(state.get('owner'), (str, type(None))):
+        raise ValueError('Invalid book owner')
+    saves = state.get('saves', [])
+    if not isinstance(saves, list) or any(
+            not isinstance(entry, list) or len(entry) != 3 or not isinstance(entry[0], str)
+            or not all(isinstance(chapters, list) for chapters in entry[1:]) for entry in saves):
+        raise ValueError('Invalid save history')
 
     glossary = state.get('glossary', [])
     limits = {'chinese': 200, 'english': 400, 'shortcut': 40, 'note': 1000}
@@ -226,6 +237,15 @@ def validate(book, state):
                 raise ValueError('Invalid comment thread')
             ids.add(note['id'])
 
+
+
+def validate_days(days):
+    if not isinstance(days, dict) or any(
+            not re.fullmatch(r'\d{4}-\d{2}-\d{2}', day) or not isinstance(entry, dict)
+            or type(entry.get('characters', 0)) is not int
+            or type(entry.get('time')) not in (int, float) or entry['time'] < 0
+            for day, entry in days.items()):
+        raise ValueError('Invalid daily progress')
 
 
 def validate_icon(icon):

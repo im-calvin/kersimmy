@@ -58,7 +58,7 @@ const authorField=document.getElementById('comment-author');
 authorField.value=localStorage.getItem(AUTHOR_KEY)||'';
 authorField.addEventListener('input',()=>localStorage.setItem(AUTHOR_KEY,authorField.value));
 let comments=readComments(), annotationText='', commentSelection=null;
-let editingComment=null, activeCommentIDs=[], recoveringComments=false, selectedQuote='';
+let editingComment=null, editingNote=null, activeCommentIDs=[], recoveringComments=false, selectedQuote='';
 let commentRanges=[];
 const commentDialog=window.readerDialogs.attach(document.getElementById('comments-dialog'));
 const commentField=document.getElementById('comment-text');
@@ -72,14 +72,17 @@ function chapterComments(){return comments[cur]||[]}
 function attachedComments(){return chapterComments().filter(note=>!note.detached)}
 /* Keep anchors stable for edits wholly before or after the passage. An edit
    through the passage detaches its note instead of silently attaching elsewhere. */
-function trackCommentEdits(){
-  const before=annotationText, after=ta.value;
-  if(before===after)return;
+function editedSpan(before,after){
   let start=0;
   while(start<before.length&&start<after.length&&before[start]===after[start])start++;
   let oldEnd=before.length, newEnd=after.length;
   while(oldEnd>start&&newEnd>start&&before[oldEnd-1]===after[newEnd-1]){oldEnd--;newEnd--}
-  const delta=newEnd-oldEnd;
+  return {start,oldEnd,newEnd};
+}
+function trackCommentEdits(){
+  const before=annotationText, after=ta.value;
+  if(before===after)return;
+  const {start,oldEnd,newEnd}=editedSpan(before,after), delta=newEnd-oldEnd;
   if(commentDialog.open&&commentSelection?.start<commentSelection?.end&&oldEnd<=commentSelection.start){
     commentSelection.start+=delta;commentSelection.end+=delta;
   }
@@ -224,12 +227,14 @@ function closeComments(restoreFocus=true,ask=true,afterClose){
   }
   commentField.value='';
   commentDialog.close();
-  if(restoreFocus)ta.focus();
+  if(commentSelection)editorSelection=[commentSelection.start,commentSelection.end];
+  if(restoreFocus)focusEditor();
+  else editorSetSelection(...editorSelection);
   updateCommentButton();
   return true;
 }
 function hasUnsavedComment(){
-  const original=chapterComments().find(note=>note.id===editingComment)?.text||'';
+  const original=editingComment?editingNote.text:'';
   return !commentForm.hidden&&commentField.value.trim()!==original;
 }
 function renderComments(){
@@ -237,7 +242,7 @@ function renderComments(){
   const title=document.getElementById('comments-title');
   title.textContent=recoveringComments?'Reattach comments':activeCommentIDs.length?'Comment':'Add comment';
   const notes=chapterComments().filter(note=>recoveringComments?note.detached:activeCommentIDs.includes(note.id));
-  if(!notes.length&&(recoveringComments||activeCommentIDs.length)){closeComments();return}
+  if(!notes.length&&!editingComment&&(recoveringComments||activeCommentIDs.length)){closeComments();return}
   for(const note of notes){
     const card=document.createElement('section');card.className='comment';card.dataset.id=note.id;
     const quote=document.createElement('blockquote');quote.textContent=note.quote;
@@ -250,7 +255,7 @@ function renderComments(){
     const action=(label,fn)=>{const button=document.createElement('button');button.type='button';button.textContent=label;button.onclick=fn;card.append(button)};
     action('edit',async()=>{
       if(hasUnsavedComment()&&!await window.readerDialogs.confirm('Discard the unsaved comment?','Discard comment'))return;
-      editingComment=note.id;commentField.value=note.text;
+      editingComment=note.id;editingNote={...note};commentField.value=note.text;
       renderCommentForm();positionComments();commentField.focus();
     });
     if(note.detached&&selectedQuote)action('reattach',async()=>{
@@ -277,7 +282,7 @@ function renderComments(){
   positionComments();
 }
 function renderCommentForm(){
-  const note=chapterComments().find(note=>note.id===editingComment);
+  const note=editingComment;
   const shown=!!note||(!recoveringComments&&!activeCommentIDs.length);
   commentForm.hidden=commentSubmit.hidden=!shown;
   document.getElementById('comment-selection').textContent=note?'':selectedQuote;
@@ -294,12 +299,19 @@ commentForm.addEventListener('submit',e=>{
   const field=document.getElementById('comment-text'), text=field.value.trim();
   if(!text){field.focus();return}
   const note=chapterComments().find(n=>n.id===editingComment);
-  if(note)note.text=text;
-  else {
+  if(note&&(note.text===editingNote.text||note.text===text))note.text=text;
+  else if(editingComment){
+    // Someone changed or deleted this comment meanwhile. Keep both texts.
+    const kept={...(note||editingNote),id:note?crypto.randomUUID():editingNote.id,text};
+    if(ta.value.slice(kept.start,kept.end)!==kept.quote)kept.detached=true;
+    (comments[cur]??=[]).push(kept);
+    activeCommentIDs=[...activeCommentIDs,kept.id];
+  }else {
     if(!commentSelection||commentSelection.end<=commentSelection.start||!commentPassageStillMatches())return;
     const created={id:crypto.randomUUID(),...commentSelection,
       quote:ta.value.slice(commentSelection.start,commentSelection.end),text,detached:false};
     (comments[cur]??=[]).push(created);
+    commentSelection.start=commentSelection.end;
   }
   field.value='';editingComment=null;touch();commit();
   if(recoveringComments)renderComments();

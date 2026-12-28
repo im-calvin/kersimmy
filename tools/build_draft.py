@@ -692,7 +692,7 @@ function openFind(){
   q.focus(); q.select(); runFind();
 }
 function closeFind(){
-  document.getElementById('find').classList.remove('on'); ta.focus();
+  document.getElementById('find').classList.remove('on'); focusEditor();
 }
 function findMatches(corpus,query,translation){
   const results=[];
@@ -1080,11 +1080,11 @@ function showDraftHelpStep(){
   helpNext.textContent=helpStep===helpSteps.length-1?'Start translating':'Next';
   positionDraftHelp();
 }
-function closeDraftHelp(focusEditor=false){
+function closeDraftHelp(returnToEditor=false){
   if(draftHelp.hidden)return;
   draftHelp.hidden=true;
   try{window.localStorage.setItem(helpKey,'1')}catch{}
-  if(focusEditor)ta.focus();
+  if(returnToEditor)focusEditor();
 }
 document.getElementById('open-draft-help').addEventListener('click',()=>{
   viewMenu.open=false;

@@ -568,3 +568,44 @@ def test_existing_comment_threads_still_export_to_word(reader):
         {w15 + 'paraId': paragraph, w15 + 'paraIdParent': root_paragraph, w15 + 'done': '1'}
         for paragraph in reply_paragraphs
     ]
+
+
+@pytest.mark.parametrize('finish', ['save', 'close', 'click away', 'find'])
+def test_comment_keeps_scroll_and_caret(page, reader_environment, finish):
+    base = reader_environment['base']
+    lines = [f'Paragraph {n} of the chapter.' for n in range(80)]
+    text = '\n'.join(lines)
+    created = page.request.post(base + '/api/import', data={'books': [{
+        'book': {'title': 'Long', 'chapters': [{'no': 1, 'title': '', 'paras': [f'第{n}段' for n in range(80)]}]},
+        'state': {'drafts': {'1': text}},
+    }]}).json()[0]
+    page.goto(f"{base}/books/{created['id']}/draft")
+    expect(page.locator('#reader-server-status')).to_have_text('Synced to server')
+    start = text.index('Paragraph 45')
+    end = start + len('Paragraph 45')
+    select(page, start, end)
+    page.evaluate('ta.scrollTop = 1300')
+    page.wait_for_timeout(700)
+    page.evaluate('cn.scrollTop = 1900')  # Show the matching Chinese paragraph.
+    page.wait_for_timeout(300)
+    place = page.evaluate('[ta.scrollTop, cn.scrollTop]')
+    assert min(place) > 500
+    if finish == 'find':
+        page.get_by_role('button', name='find', exact=True).click()
+        page.keyboard.press('Escape')
+    else:
+        page.get_by_role('button', name='Add comment', exact=True).click()
+    if finish == 'save':
+        page.locator('#comment-text').fill('Note')
+        page.get_by_role('button', name='save comment', exact=True).click()
+    elif finish == 'close':
+        page.locator('#comments-dialog').get_by_role('button', name='close').click()
+    elif finish == 'click away':
+        page.locator('#foot').click(position={'x': 5, 'y': 5})
+    expect(page.locator('#comments-dialog')).to_be_hidden()
+    page.wait_for_timeout(700)
+    assert page.evaluate('[ta.scrollTop, cn.scrollTop]') == place
+    assert page.evaluate('ta.selectionEnd') == end
+    page.keyboard.press('ArrowRight')
+    page.wait_for_timeout(700)
+    assert page.evaluate('[ta.scrollTop, cn.scrollTop]') == place

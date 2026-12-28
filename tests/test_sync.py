@@ -4,7 +4,7 @@ import json
 import pytest
 from playwright.sync_api import expect
 
-CONFLICT = 'This book changed on another device'
+CONFLICT = '第1章 changed elsewhere'
 
 
 @pytest.fixture
@@ -32,7 +32,7 @@ def lose_replies(page, count=1):
             route.abort()
         else:
             route.continue_()
-    page.route('**/api/books/*/state', handle)
+    page.route('**/api/books/*/changes', handle)
     return lost
 
 
@@ -57,10 +57,13 @@ def test_reopening_after_lost_reply(page, book, other_device):
     key = 'original-reader-pending:' + book['id']
     # Text typed after the save reached the server exists only in this browser.
     page.evaluate("""key => { const saved = JSON.parse(localStorage.getItem(key));
-        saved.state.drafts['1'] = 'Mine. And more.'; window.pendingCopy = JSON.stringify(saved); }""", key)
+        saved.state.drafts['1'] = 'Mine. And more.';
+        saved.changes.chapters['1'].value.drafts = 'Mine. And more.';
+        saved.inflight.after.chapters['1'] = {base: {...saved.changes.chapters['1'].value, drafts: 'Mine.'},
+          value: saved.changes.chapters['1'].value}; window.pendingCopy = JSON.stringify(saved); }""", key)
     pending = page.evaluate('pendingCopy')
     page.goto(book['base'])
-    page.unroute('**/api/books/*/state')
+    page.unroute('**/api/books/*/changes')
     page.evaluate('([key, value]) => localStorage.setItem(key, value)', [key, pending])
     if other_device:
         remote = page.request.get(book['state']).json()

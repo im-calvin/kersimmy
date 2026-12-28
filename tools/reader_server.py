@@ -8,7 +8,9 @@ import logging
 import os
 from pathlib import Path
 import re
+import select
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -16,10 +18,13 @@ import threading
 import time
 from functools import cache, partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 import build_draft
 import build_sync
+import draft_collab
+from reader_changes import apply_changes, updates
+from reader_live import Live
 from reader_store import Store, validate, validate_icon
 from chapter_structure import VOLUME_HEADING_REGEX
 from tlconfig import DEFAULTS, parse_source, read_source
@@ -53,6 +58,7 @@ class SaveActivity:
 
 
 SAVES = SaveActivity()
+LIVE_SECONDS = 25
 
 
 @cache
@@ -154,11 +160,13 @@ def generated_page(book, mode):
         page = page.replace('<div class="cards" id="cards"></div>','<section id="artwork"><img id="project-gif" alt="Book GIF" hidden><div><button id="choose-gif">Choose GIF</button><button id="remove-gif">Remove GIF</button><input id="gif-file" type="file" accept=".gif,image/gif" hidden><p id="gif-status" role="status"></p></div></section><div class="cards" id="cards"></div>')
         page = page.replace('<!-- hosted-import-drafts -->', '<button onclick="window.readerImportDrafts()">Import drafts</button>')
         page = page.replace("let store=read(), pos=readPos(), cur=+readerStorage.getItem(CKEY)||CH[0].no;", "let store=read(), pos=readPos(), cur=Number(readerStorage.getItem(CKEY) ?? CH[0].no);")
-        hook = 'window.readerHasUnsaved=()=>dirty||!!document.querySelector(".app-dialog[open]"); window.readerCommit=()=>{if(dirty)commit()}; window.readerInstallDrafts=(drafts)=>{if(dirty)commit();for(const n of Object.keys(drafts)){delete italics[n];for(const note of comments[n]||[])if(drafts[n].slice(note.start,note.end)!==note.quote)note.detached=true}Object.assign(store,drafts);readerStorage.setItem(KEY,JSON.stringify(store));readerStorage.setItem(IKEY,JSON.stringify(italics));readerStorage.setItem(NKEY,JSON.stringify(comments));load(cur)};'
+        hook = 'window.readerFocus=focusEditor; window.readerHasUnsaved=()=>dirty||!!document.querySelector(".app-dialog[open]"); window.readerCommit=()=>{if(dirty)commit()}; window.readerInstallDrafts=(drafts)=>{if(dirty)commit();for(const n of Object.keys(drafts)){delete italics[n];for(const note of comments[n]||[])if(drafts[n].slice(note.start,note.end)!==note.quote)note.detached=true}Object.assign(store,drafts);readerStorage.setItem(KEY,JSON.stringify(store));readerStorage.setItem(IKEY,JSON.stringify(italics));readerStorage.setItem(NKEY,JSON.stringify(comments));load(cur)};'
         # Original overlays remain in their templates; clicking their surrounding
         # backdrop or empty outer panel closes them.
-        hook += "for(const [id,close] of [['find',closeFind],['stats',closeStats]]){const panel=document.getElementById(id);panel.addEventListener('click',e=>{if(e.target===panel)close()})}"
+        hook += "for(const [id,close] of [['find',closeFind],['stats',closeStats]]){const panel=document.getElementById(id);panel.addEventListener('click',e=>{if(e.target===panel)close()})}\n"
+        hook += draft_collab.JS.replace('localStorage', 'readerStorage')
         page = page.replace('</script>\n</body>', hook + '</script>\n</body>')
+        page = page.replace('</head>', '<style>' + draft_collab.CSS + '</style></head>')
         page = page.replace('</body>', '''<aside id="glossary-tooltip" role="tooltip" hidden>
   <strong id="glossary-tooltip-english"></strong>
   <p id="glossary-tooltip-note"></p>
@@ -201,7 +209,7 @@ def generated_page(book, mode):
     offline = '<script src="/reader-offline.js"></script>' if mode == 'draft' else ''
     config = {'id':book['id'],'mode':mode,'prefix':cfg['storage_prefix'],
               'version':APP_VERSION,'release':reader_release()}
-    page = page[:start] + offline + '<script src="/reader-storage.js"></script><script>window.readerStart(' + json.dumps(config) + ',()=>{const script=document.createElement("script");script.textContent=' + code + ';document.body.append(script)});</script>' + page[end+9:]
+    page = page[:start] + offline + '<script src="/reader-changes.js"></script><script src="/reader-storage.js"></script><script>window.readerStart(' + json.dumps(config) + ',()=>{const script=document.createElement("script");script.textContent=' + code + ';document.body.append(script)});</script>' + page[end+9:]
     extra = '''<style>[hidden]{display:none!important}header{height:auto;min-height:44px;flex-wrap:wrap;padding:8px 12px}header a{font:13px sans-serif;color:var(--heading);text-decoration:none;margin-right:12px}#wrap{flex:1;min-height:0;height:auto}body{display:flex;flex-direction:column}#find,#stats{position:fixed;inset:0;background:var(--scrim);padding:5vh 5vw;z-index:40}#find.on{display:flex}#find>.top,#find>#verdict,#find>#hits,#stats>.top,#stats>.body{background:var(--bg);padding:12px 22px}#stats{width:100%;max-height:none;border:0;border-radius:0;box-shadow:none}#stats>.top,#stats>.body{width:min(760px,100%);margin:0 auto}#stats>.top{border-radius:12px 12px 0 0}#stats>.body{border-radius:0 0 12px 12px;padding-bottom:30px}#artwork{display:flex;flex-wrap:wrap;align-items:center;gap:24px;margin:0 0 22px}#project-gif{width:150px;height:150px;object-fit:contain}#reader-server-status{font:12px sans-serif;padding:6px 12px;background:var(--status-bg);color:var(--status)}#reader-server-status.error{color:var(--error);background:var(--error-bg)}</style>'''
     if mode == 'draft':
         extra += '''<style>
@@ -241,8 +249,8 @@ header[data-save-state="readonly"] #reader-save-menu summary::before{border-styl
 
 
 class Handler(SimpleHTTPRequestHandler):
-    def __init__(self,*args,store,**kwargs):
-        self.store=store
+    def __init__(self,*args,store,live,**kwargs):
+        self.store,self.live=store,live
         super().__init__(*args,**kwargs)
 
     def log_message(self, format, *args):
@@ -261,8 +269,46 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_response(status)
         self.send_header('Content-Type',content_type)
         self.send_header('Content-Length',str(len(payload)))
-        self.end_headers()
-        self.wfile.write(payload)
+        try:
+            self.end_headers()
+            self.wfile.write(payload)
+        except (BrokenPipeError,ConnectionResetError):
+            self.close_connection=True  # The tab closed or asked again.
+
+    def person(self, name=''):
+        # Cloudflare Access sets this header. Without it, the reader is the owner.
+        email=(self.headers.get('Cf-Access-Authenticated-User-Email') or '').strip().lower()[:320]
+        return email,(name.strip() or email.split('@')[0])[:100]
+
+    def get_revision(self,id):
+        with self.store.connect() as db:
+            row=db.execute('SELECT revision FROM books WHERE id=?',(id,)).fetchone()
+        return row[0] if row else None
+
+    def disconnected(self):
+        try: return bool(select.select([self.connection],[],[],0)[0]) and not self.connection.recv(1,socket.MSG_PEEK)
+        except (OSError,ValueError): return True
+
+    def live_reply(self,id,email,view,missing):
+        if missing=='book': view['reload']=True
+        elif missing:
+            entry=self.get_entry(id)
+            if not entry: return self.reply({'error':'Book not found'},404)
+            if missing=='all': view['revision'],view['state']=entry[2],entry[1]
+            else: view['updates']=updates(entry[1],email,missing)
+        return self.reply(view)
+
+    def wait_live(self,id):
+        query={key:values[0] for key,values in parse_qs(urlparse(self.path).query).items()}
+        revision=self.get_revision(id)
+        if revision is None: return self.reply({'error':'Book not found'},404)
+        room=self.live.room(id,lambda:self.get_revision(id) or 0)
+        if 'left' in query: self.live.release(id,query['left'])  # The page this tab just reloaded.
+        email,name=self.person(query.get('name',''))
+        view,missing=self.live.wait(room,query['session'][:100],(email,name,query.get('chapter')),
+            query.get('seq'),int(query['revision']) if 'revision' in query else None,
+            LIVE_SECONDS if query.get('wait')=='1' else 0,self.disconnected)
+        return self.live_reply(id,email,view,missing)
 
     def get_entry(self,id):
         with self.store.connect() as db:
@@ -273,7 +319,6 @@ class Handler(SimpleHTTPRequestHandler):
         path=urlparse(self.path).path
         try:
             if path=='/reader.html':
-                from urllib.parse import parse_qs
                 id=parse_qs(urlparse(self.path).query).get('book',[''])[0]
                 self.send_response(302);self.send_header('Location','/books/'+id+'/draft');self.end_headers();return
             parts=path.split('/')
@@ -289,11 +334,12 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.reply({'storage':'sqlite','reader':'original-python','version':APP_VERSION,'release':reader_release(),'backupIntervalSeconds':self.store.interval,'backupCount':len(backups),'lastBackup':backups[-1].name if backups else None,'backupError':self.store.last_error})
             if path=='/api/books': return self.reply([e['book'] for e in self.store.entries()])
             if path=='/api/export': return self.reply({'format':'translation-reader','version':1,'books':self.store.entries()})
+            if len(parts)==5 and parts[2]=='books' and parts[4]=='live': return self.wait_live(parts[3])
             if len(parts) in (4,5) and parts[2]=='books':
                 entry=self.get_entry(parts[3])
                 if not entry: return self.reply({'error':'Book not found'},404)
                 if len(parts)==5 and parts[4] not in ('state','bundle'):return self.reply({'error':'Not found'},404)
-                return self.reply({'book':entry[0],'state':entry[1]} if parts[-1]=='bundle' else entry[1] if parts[-1]=='state' else entry[0])
+                return self.reply({'book':entry[0],'state':entry[1],'email':self.person()[0]} if parts[-1]=='bundle' else entry[1] if parts[-1]=='state' else entry[0])
             self.reply({'error':'Not found'},404)
         except Exception as error:
             log.exception('Read failed for %s', path);self.reply({'error':'Could not load the book'},500)
@@ -343,15 +389,49 @@ class Handler(SimpleHTTPRequestHandler):
                         return self.reply({'error':'This book changed. Check the latest version before deleting it.','conflict':True},409)
                     db.execute('DELETE FROM books WHERE id=?', (parts[3],))
                 self.store.changed()
+                self.live.replaced(parts[3],row[0])
                 log.info('Removed book "%s"', json.loads(row[1])['title'])
                 return self.reply({'deleted':True})
+            if self.command=='POST' and len(parts)==5 and parts[2]=='books' and parts[4]=='leave':
+                self.live.release(parts[3],data['session'])
+                return self.reply({'left':True})
             if self.command!='PUT' or len(parts)!=5 or parts[2]!='books':return self.reply({'error':'Not found'},404)
+            if parts[4]=='release':
+                self.live.release(parts[3],data['session'],data['chapter'])
+                return self.reply({'released':True})
+            if parts[4]=='take':
+                room=self.live.room(parts[3])
+                if not room:return self.reply({'error':'Reconnect before editing this chapter.'},503)
+                taken=self.live.take(room,data['session'],data['chapter'])
+                email,name=self.person(data.get('name',''))
+                log.info('%s took over chapter %s', name or 'Someone', data['chapter'])
+                with room.changed: view,missing={**room.view(data['session']),'revision':room.revision,'taken':taken},room.missing(data['revision'])
+                return self.live_reply(parts[3],email,view,missing)
             with self.store.connect() as db:
                 db.execute('BEGIN IMMEDIATE')
                 row=db.execute('SELECT book,state,revision FROM books WHERE id=?',(parts[3],)).fetchone()
                 if not row:return self.reply({'error':'Book not found'},404)
                 book,state,revision=json.loads(row[0]),json.loads(row[1]),row[2]
-                if parts[4]=='state':
+                live=lambda: None
+                if parts[4]=='changes':
+                    email,_=self.person()
+                    session=data['session']
+                    merged,conflicts,touched,adjusted=apply_changes(state,data,email,self.live.held(parts[3],session))
+                    result={'revision':revision,'previous':revision,'conflicts':conflicts,'adjusted':adjusted}
+                    if merged is None:  # A repeated save changes nothing.
+                        return self.reply({**result,'previous':-1})
+                    validate(book,merged)
+                    merged=dict(merged,id=parts[3],revision=revision+1)
+                    db.execute('UPDATE books SET state=?,revision=? WHERE id=?',(json.dumps(merged),revision+1,parts[3]))
+                    result['revision']=revision+1
+                    chapter=data.get('chapter')
+                    edited=chapter in data['changes'].get('chapters',{}) and chapter not in conflicts['chapters']
+                    live=lambda: self.live.saved(parts[3],revision+1,touched,session,chapter if edited else None)
+                    def event():
+                        if any(conflicts.values()):
+                            log.warning('Kept both versions of %s in "%s"', ', '.join(f'chapter {no}' for part in conflicts.values() for no in part), book['title'])
+                        SAVES.record(parts[3],book['title'],revision+1)
+                elif parts[4]=='state':
                     if type(data.get('expectedRevision')) is not int or data['expectedRevision']!=revision:
                         log.warning('Save conflict on "%s": tab had revision %s, server has %d', book['title'], data.get('expectedRevision'), revision)
                         return self.reply({'error':'This book changed on another device. Your local changes are still here.','conflict':True},409)
@@ -359,6 +439,7 @@ class Handler(SimpleHTTPRequestHandler):
                     state=dict(state,id=parts[3],revision=revision+1)
                     db.execute('UPDATE books SET state=?,revision=? WHERE id=?',(json.dumps(state),revision+1,parts[3]));result={'revision':revision+1}
                     event=lambda: SAVES.record(parts[3],book['title'],revision+1)
+                    live=lambda: self.live.replaced(parts[3],revision+1)
                 elif parts[4] in ('volumes','chapter-import'):
                     if type(data.get('expectedRevision')) is not int or data['expectedRevision']!=revision:
                         log.warning('Settings conflict on "%s": the book changed', book['title'])
@@ -413,6 +494,7 @@ class Handler(SimpleHTTPRequestHandler):
                     db.execute('UPDATE books SET book=?,state=?,revision=? WHERE id=?',
                                (json.dumps(book),json.dumps(state),revision+1,parts[3]))
                     result = {'book':book,'revision':revision+1}
+                    live=lambda: self.live.replaced(parts[3],revision+1,book=True)
                     action = 'Rechecked chapter import for' if parts[4]=='chapter-import' else 'Updated book settings for'
                     event=lambda: log.info('%s "%s"', action, book['title'])
                 elif parts[4]=='illustration':
@@ -427,7 +509,7 @@ class Handler(SimpleHTTPRequestHandler):
                     result = {'icon': icon}
                     event=lambda: log.info('%s library icon for "%s"', 'Updated' if icon else 'Removed', book['title'])
                 else:return self.reply({'error':'Not found'},404)
-            self.store.changed();event()
+            self.store.changed();live();event()
             self.reply(result)
         except subprocess.TimeoutExpired:
             log.warning('Upload preview timed out after 15 seconds')
@@ -455,7 +537,7 @@ def main():
                 int(os.environ.get('BACKUP_KEEP','96')),
                 portable_json=os.environ.get('PORTABLE_JSON_SNAPSHOTS')=='1')
     stop=threading.Event();threading.Thread(target=store.run_backups,args=(stop,),daemon=True).start()
-    server=ThreadingHTTPServer((args.host,args.port),partial(Handler,store=store,directory=args.site))
+    server=ThreadingHTTPServer((args.host,args.port),partial(Handler,store=store,live=Live(),directory=args.site))
     def shutdown(signum,frame):
         stop.set();threading.Thread(target=server.shutdown,daemon=True).start()
     signal.signal(signal.SIGTERM,shutdown);signal.signal(signal.SIGINT,shutdown)

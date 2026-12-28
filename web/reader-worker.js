@@ -1,11 +1,13 @@
 // Only cache draft pages and the assets they need. API writes always go online.
 const cacheName = 'kersimmy-draft-pages-v1';
 const assets = [
-  '/reader-storage.js', '/reader-offline.js', '/glossary-poc.css',
+  '/reader-changes.js', '/reader-storage.js', '/reader-offline.js', '/glossary-poc.css',
   '/glossary-poc.js', '/dialogs.js', '/site-brand.css', '/site-icon.png',
 ];
 
 self.addEventListener('install', event => {
+  // Replace an older worker now, since it does not cache newer assets.
+  self.skipWaiting();
   event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(assets)));
 });
 self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));

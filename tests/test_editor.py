@@ -104,7 +104,7 @@ def test_native_line_breaks_offsets_and_formatting_replacement(reader):
     select(page, 10, 16)
     editor.press('ControlOrMeta+i')
     saved(reader)
-    assert project(page)['state']['italics']['1'] == []
+    assert not project(page)['state']['italics'].get('1')
 
 
 def test_emoji_formatting_offsets_survive_restore(reader):
@@ -212,7 +212,7 @@ def test_offline_conflict_never_rebases_pending_changes_on_reload(page, reader_e
     response = page.request.put(state_url, data={'state': state, 'expectedRevision': state['revision']})
     assert response.ok
     page.context.set_offline(False)
-    use_server = page.get_by_role('button', name='Use server version', exact=True)
+    use_server = page.get_by_role('button', name='Use other version', exact=True)
     expect(use_server).to_be_visible()
     expect(save_menu).to_have_attribute('aria-label', 'Save error · Save status')
     # The previous release could write a newer outer revision while leaving
@@ -221,6 +221,7 @@ def test_offline_conflict_never_rebases_pending_changes_on_reload(page, reader_e
       const key='original-reader-pending:'+id;
       const pending=JSON.parse(localStorage.getItem(key));
       pending.revision=revision;
+      delete pending.changes;delete pending.asOwner;delete pending.conflicts;delete pending.inflight;
       localStorage.setItem(key,JSON.stringify(pending));
     }''', [book_id, response.json()['revision']])
     for _ in range(2):
@@ -229,9 +230,9 @@ def test_offline_conflict_never_rebases_pending_changes_on_reload(page, reader_e
         expect(page.locator('#ta')).to_have_js_property('value', 'My offline draft.')
         assert page.request.get(state_url).json()['drafts']['1'] == 'Other device draft.'
     assert project(page)['state']['drafts']['1'] == 'My offline draft.'
-    save_menu.click()
+    page.keyboard.press('Escape')  # Close the Exports menu.
     use_server.click()
-    page.locator('.app-confirm').get_by_role('button', name='Use server version').click()
+    page.locator('.app-confirm').get_by_role('button', name='Discard my version').click()
     expect(page.locator('#ta')).to_have_js_property('value', 'Other device draft.')
     expect(use_server).to_be_hidden()
 

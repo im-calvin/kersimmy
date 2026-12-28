@@ -145,6 +145,10 @@ Docker volume at `/data`.
    `READER_HOST_PORT` if overridden. Keep the default HTTP Host header.
    Run `curl -fsS http://127.0.0.1:8888/api/status` on the Docker host, then
    confirm the public hostname requires Access sign-in and opens the library.
+   Access adds the signed-in email to each request, which gives each person
+   their own place, time and name. The first person to save in a book after this
+   upgrade keeps its existing time and graph, so save a small edit in each book
+   before inviting others.
    [Cloudflare tunnel routing](https://developers.cloudflare.com/tunnel/concepts/routing/)
 
 ### Updates and rollback

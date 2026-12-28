@@ -73,6 +73,16 @@ scroll and display settings stay in that browser, and remote saves still
 refresh the page. It prevents accidents only; the server does not enforce it.
 `tests/test_read_only.py` covers it.
 
+Several people can work in one hosted book. Each chapter has one editor at a
+time. Typing in a free chapter claims it; leaving the chapter, closing the tab,
+or three idle minutes frees it. Everyone else sees the text update live, can
+comment, and can use **Take over**, which lets the current editor's last typing
+save first. Names and chapters appear in the toolbar. Never lose comment text:
+two edits of one comment keep both, and an edit beats a delete. When a chapter
+still changes on both sides, as after offline work, only that chapter waits for
+**Keep mine** or **Use other version**. Place, display settings, Word comment
+author, time and daily totals belong to each person.
+
 The hosted glossary is saved in `state.glossary` and shared by everyone who
 opens the book. Terms from earlier browser-only releases upload on first open;
 the old browser copy is kept. Underlined Chinese terms show
@@ -100,7 +110,9 @@ Hosted data flow:
    for existing bookmarks. The draft toolbar omits Review. `generated_page`
    installs hosted hooks and the storage adapter.
 5. `web/reader-storage.js` loads state before starting the template's script,
-   maps its storage keys to state, and sends revision-checked saves to the API.
+   maps its storage keys to state, and sends only changed parts to
+   `/api/books/<id>/changes`. A held `/live` request returns other people's
+   changes, presence and chapter locks.
 
 The file reader instead loads generated HTML and `corpus.js` directly, using
 actual browser localStorage. `dist/` alone is not a standalone hosted app.
@@ -145,6 +157,11 @@ actual browser localStorage. `dist/` alone is not a standalone hosted app.
   `/books/<id>/review` pages, same-origin write checks, and clean shutdown.
 - `tools/reader_store.py`: SQLite transactions, validation, integrity-checked
   online backups and retention. Revision conflict checks live in the API handler.
+- `tools/reader_changes.py` and `web/reader-changes.js`: the merge rules for one
+  person's changes, in Python and JavaScript. Change both together.
+- `tools/reader_live.py`: in-memory presence, chapter locks and update waits.
+- `tools/draft_collab.py`: hosted chapter bar styles and the in-place refresh that
+  keeps scroll, selection and open comments.
 - `tools/restore_reader.py`: offline database restore; snapshot existing DB first.
 - `tools/illustration.py`: embeds a configured GIF for full-project migration.
 - `tools/build_web.py`: copies library/adapter assets to generated `dist/`;
@@ -187,7 +204,7 @@ actual browser localStorage. `dist/` alone is not a standalone hosted app.
 | Hosted glossary | `web/glossary-poc.js`, `web/glossary-poc.css` | Check hover and keyboard focus on marked Chinese terms |
 | Review text and scroll synchronization | `tools/build_sync.py` | Check file output and hosted review page |
 | Hosted template injection or navigation | `tools/reader_server.py` (`generated_page`) | Restart service; check injected controls/hooks |
-| Recovery, save/retry, remote refresh | `web/reader-storage.js` | Rebuild static assets; check persistence and conflicts |
+| Recovery, save/retry, live updates, locks | `web/reader-storage.js`, `web/reader-changes.js`, `tools/reader_changes.py`, `tools/reader_live.py` | Rebuild static assets; check persistence and conflicts |
 | Library, book settings, import, and migration | `web/index.html`, `web/library.js`, `web/db.js` | Rebuild static assets; check settings, polling, and import/restore |
 | Database validation, transactions, snapshots | `tools/reader_store.py`, API handler | Run storage tests and relevant API/UI checks |
 
@@ -282,19 +299,27 @@ Never silently rename/clear the root file reader's keys. A book backup from
 the original page includes source, drafts, timings, preferences and review data;
 JSON restore and browser-library migration remain available in the library.
 
-Each save carries `state.lastSave`, and recovery keeps the IDs sent since the
-last confirmed save. This lets the reader recognize its own save when the reply
-was lost instead of reporting a conflict. Keep that check on load and on `409`.
-Revision-checked SQLite writes reject conflicting edits. Pending work gets local
-recovery before a server write; preserve this recovery if saving fails. Clean
-pages poll and refresh on remote changes; unsaved/review-editor content blocks
-refresh. The hosted draft can reload offline after the toolbar status menu shows
+Each changed part is sent with the value it started from, and the server refuses
+a chapter or review text whose saved value differs. Every save has an ID, kept in
+`state.saves`; after a lost reply the browser repeats the same request, which
+applies once. Recovery stores the changes, any unanswered request, and chapters
+waiting for a decision. Keep a waiting decision across reloads. Pending work gets
+local recovery before a server write; preserve this recovery if saving fails.
+Recovery written by earlier releases is still read. The older whole-book
+`PUT /state` with `expectedRevision` still works for tabs from earlier releases.
+
+People are identified by the `Cf-Access-Authenticated-User-Email` header; it
+labels work and is not access control. Without it the reader is the owner. The
+owner's personal fields stay at the top level of the state, so an earlier release
+can read them. Everyone else's are in `state.people[email]`. The first signed-in
+person who saves becomes `state.owner`. Presence and locks are not stored.
+Clean pages apply remote changes in place. Book settings and new releases reload
+clean pages; unsaved work and open dialogs block that reload. The hosted draft can reload offline after the toolbar status menu shows
 **Available offline**. Keep retry and recovery actions accessible from that menu.
 `web/reader-worker.js` caches its page and assets, and `web/reader-offline.js`
-stores the book and confirmed draft state in IndexedDB. Keep the original
-revision with pending edits across reloads so the server can reject conflicts.
+stores the book and confirmed draft state in IndexedDB.
 The library and manuscript import require a connection. On conflict, the
-reader offers a JSON recovery backup or lets the user reload the server copy.
+save menu also offers a JSON recovery backup.
 Typing `--` inserts an em dash in the hosted draft. Hosted smart quotes are
 disabled. The file reader's smart punctuation toggle controls both replacements.
 SOURCE and YOUR TRANSLATION labels remain absent. Preserve requested backdrop
@@ -384,11 +409,16 @@ rendered highlight pixels and native DOCX comment ranges, formatting, and
 authors. `tests/test_glossary_poc.py` checks glossary tooltips and modal
 keyboard behavior. `tests/test_volumes.py` covers import, book settings, and
 deletion confirmation. `tests/test_progress.py` covers daily tracking,
-glossary shortcuts, and the locked source pane. `tests/test_vocabulary.py` covers Find.
+glossary shortcuts, and the locked source pane. `tests/test_collab.py` covers
+locks, takeover, live updates, comment and glossary merges, chapter conflicts and
+per-person data with two signed-in browsers; `tests/test_sync.py` covers lost
+replies. `tests/test_vocabulary.py` covers Find.
 Run `.venv/bin/python tests/release_compatibility.py --previous-ref <ref>` against
 the previous production release when changing persistence or release handling.
 The check covers SQLite upgrade and rollback, version-1 JSON restore, and pending
-offline edits. Verify the running release through `/api/status` on the deployment
+offline edits. `tests/backup_compatibility.py --backup <file> --previous-ref <ref>`
+runs a real book backup through upgrade, shared editing, rollback and upgrade on
+disposable servers. Keep backups outside the repository; they contain manuscripts. Verify the running release through `/api/status` on the deployment
 host when reporting production compatibility.
 Failure traces and screenshots go to `test-results/`.
 
