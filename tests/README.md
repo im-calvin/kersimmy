@@ -20,6 +20,12 @@ files, a fresh SQLite database, an automatically assigned loopback port, and iso
 browser contexts. The fixture shuts down its server after the run. Root reader output,
 real manuscripts, browser profiles and `data/` are untouched.
 
+To also check real books before pushing, put their JSON backups in
+`backups/test-books/`. Git and Docker ignore that folder. `tests/test_real_books.py`
+takes each one from `origin/main` to the working tree, back, and forward again on
+disposable servers. It is skipped when the folder is empty, as on GitHub, so run the
+suite on this machine before a push.
+
 Useful commands:
 
 ```sh

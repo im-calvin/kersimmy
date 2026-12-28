@@ -14,6 +14,7 @@ services:
       BACKUP_INTERVAL_SECONDS: "${BACKUP_INTERVAL_SECONDS:-300}"
       BACKUP_KEEP: "${BACKUP_KEEP:-96}"
       LOG_LEVEL: "${LOG_LEVEL:-INFO}"
+      OWNER_EMAIL: "${OWNER_EMAIL:-}"
     read_only: true
     tmpfs:
       - /tmp:mode=1777

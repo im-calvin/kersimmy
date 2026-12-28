@@ -106,7 +106,8 @@ class Store:
             for book, state in db.execute('SELECT book,state FROM books ORDER BY rowid')
         ]
 
-    def import_entries(self, entries):
+    def import_entries(self, entries, created=None, email=''):
+        """Add books. created(db, id) runs in the same transaction as each insert."""
         if not isinstance(entries, list) or not entries:
             raise ValueError('No books to import')
         records = []
@@ -115,10 +116,13 @@ class Store:
             validate(book, state)
             book = dict(book, id=str(uuid.uuid4()), createdAt=dt.datetime.now(dt.timezone.utc).isoformat())
             state = dict(state, id=book['id'], revision=0)
+            if email and not state.get('owner'):
+                state['owner'] = email
             records.append((book,state))
         with self.connect() as db:
             for book,state in records:
                 db.execute('INSERT INTO books(id,book,state) VALUES(?,?,?)', (book['id'],json.dumps(book),json.dumps(state)))
+                if created: created(db, book['id'])
         return [book for book,state in records]
 
 

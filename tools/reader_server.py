@@ -18,11 +18,12 @@ import threading
 import time
 from functools import cache, partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 import build_draft
 import build_sync
 import draft_collab
+from reader_access import Access, EDITOR, VIEWER, for_viewer
 from reader_changes import apply_changes, updates
 from reader_live import Live
 from reader_store import Store, validate, validate_icon
@@ -144,7 +145,7 @@ def parse_upload(data):
         return {'chapters':chapters,'encoding':encoding,'paragraphMode':paragraph_mode,'headingMode':mode,'volumeMode':volume_mode,'headingRegex':cfg['heading_regex'],'volumeHeadingRegex':cfg['volume_heading_regex'],'warnings':warnings,'sourceName':name}
 
 
-def generated_page(book, mode):
+def generated_page(book, mode, role=EDITOR):
     cfg = dict(DEFAULTS, project=book['title'], slug='book',storage_prefix='book-' + book['id'] + ':',
                words_per_page=book.get('wordsPerPage') or 250,illustration='',inline_alignment=True)
     if mode == 'draft':
@@ -208,7 +209,7 @@ def generated_page(book, mode):
     code = json.dumps(script, ensure_ascii=False).replace('<', '\\u003c')
     offline = '<script src="/reader-offline.js"></script>' if mode == 'draft' else ''
     config = {'id':book['id'],'mode':mode,'prefix':cfg['storage_prefix'],
-              'version':APP_VERSION,'release':reader_release()}
+              'version':APP_VERSION,'release':reader_release(),'viewer':role==VIEWER}
     page = page[:start] + offline + '<script src="/reader-changes.js"></script><script src="/reader-storage.js"></script><script>window.readerStart(' + json.dumps(config) + ',()=>{const script=document.createElement("script");script.textContent=' + code + ';document.body.append(script)});</script>' + page[end+9:]
     extra = '''<style>[hidden]{display:none!important}header{height:auto;min-height:44px;flex-wrap:wrap;padding:8px 12px}header a{font:13px sans-serif;color:var(--heading);text-decoration:none;margin-right:12px}#wrap{flex:1;min-height:0;height:auto}body{display:flex;flex-direction:column}#find,#stats{position:fixed;inset:0;background:var(--scrim);padding:5vh 5vw;z-index:40}#find.on{display:flex}#find>.top,#find>#verdict,#find>#hits,#stats>.top,#stats>.body{background:var(--bg);padding:12px 22px}#stats{width:100%;max-height:none;border:0;border-radius:0;box-shadow:none}#stats>.top,#stats>.body{width:min(760px,100%);margin:0 auto}#stats>.top{border-radius:12px 12px 0 0}#stats>.body{border-radius:0 0 12px 12px;padding-bottom:30px}#artwork{display:flex;flex-wrap:wrap;align-items:center;gap:24px;margin:0 0 22px}#project-gif{width:150px;height:150px;object-fit:contain}#reader-server-status{font:12px sans-serif;padding:6px 12px;background:var(--status-bg);color:var(--status)}#reader-server-status.error{color:var(--error);background:var(--error-bg)}</style>'''
     if mode == 'draft':
@@ -238,6 +239,7 @@ header[data-save-state="saved"] #reader-save-menu summary::before{background:cur
 /* Read-only mode: hide controls that change the book. */
 :root[data-read-only] :is(#comment-add,#comment-form,#save-comment,#comments-dialog .comment button,
   #reattach-comments,#italic,[onclick="resetAlign()"],#choose-gif,#remove-gif,[onclick="window.readerImportDrafts()"],label:has(#comment-author)){display:none!important}
+:root[data-viewer] :is([onclick="window.readerBackup()"],#snapshot-options){display:none!important}
 :root[data-read-only] #ta{caret-color:transparent}
 header[data-save-state="readonly"] #reader-save-menu summary::before{border-style:dashed}
 </style>'''
@@ -248,9 +250,15 @@ header[data-save-state="readonly"] #reader-save-menu summary::before{border-styl
         '</body>', '<img class="site-corner reader-site-corner" src="/site-icon.png" alt=""></body>', 1)
 
 
+class Refused(Exception):
+    def __init__(self, status, error):
+        super().__init__(error)
+        self.status = status
+
+
 class Handler(SimpleHTTPRequestHandler):
-    def __init__(self,*args,store,live,**kwargs):
-        self.store,self.live=store,live
+    def __init__(self,*args,store,live,access=Access(),**kwargs):
+        self.store,self.live,self.access=store,live,access
         super().__init__(*args,**kwargs)
 
     def log_message(self, format, *args):
@@ -280,6 +288,24 @@ class Handler(SimpleHTTPRequestHandler):
         email=(self.headers.get('Cf-Access-Authenticated-User-Email') or '').strip().lower()[:320]
         return email,(name.strip() or email.split('@')[0])[:100]
 
+    def signed_in(self,path):
+        """With access control on, only the health check works without an email."""
+        if not self.access.enabled or path=='/api/status' or self.person()[0]:return
+        raise Refused(403,'Sign in to use Kersimmy.')
+
+    def require(self,db,id,editor=False):
+        """Return this person's role, or refuse. An unshared book looks missing."""
+        role=self.access.role(db,id,self.person()[0])
+        if not role:raise Refused(404,'Book not found')
+        if editor and role!=EDITOR:raise Refused(403,'You can only read this book.')
+        return role
+
+    def check(self,id,editor=False):
+        with self.store.connect() as db: return self.require(db,id,editor)
+
+    def require_owner(self):
+        if not self.access.is_owner(self.person()[0]):raise Refused(403,'Only the library owner can do this.')
+
     def get_revision(self,id):
         with self.store.connect() as db:
             row=db.execute('SELECT revision FROM books WHERE id=?',(id,)).fetchone()
@@ -296,10 +322,16 @@ class Handler(SimpleHTTPRequestHandler):
             if not entry: return self.reply({'error':'Book not found'},404)
             if missing=='all': view['revision'],view['state']=entry[2],entry[1]
             else: view['updates']=updates(entry[1],email,missing)
+        # Access may have changed during the wait.
+        view['role']=self.check(id)
+        if view['role']==VIEWER:
+            if 'state' in view: view['state']=for_viewer(view['state'])
+            if 'updates' in view: view['updates'].update(owner=None,personal={'times':{},'days':{}})
         return self.reply(view)
 
     def wait_live(self,id):
         query={key:values[0] for key,values in parse_qs(urlparse(self.path).query).items()}
+        self.check(id)
         revision=self.get_revision(id)
         if revision is None: return self.reply({'error':'Book not found'},404)
         room=self.live.room(id,lambda:self.get_revision(id) or 0)
@@ -318,31 +350,65 @@ class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
         path=urlparse(self.path).path
         try:
+            self.signed_in(path)
             if path=='/reader.html':
                 id=parse_qs(urlparse(self.path).query).get('book',[''])[0]
                 self.send_response(302);self.send_header('Location','/books/'+id+'/draft');self.end_headers();return
             parts=path.split('/')
             if len(parts)==4 and parts[1]=='books' and parts[3] in ('draft','review'):
+                role=self.check(parts[2])
                 entry=self.get_entry(parts[2])
                 if not entry: return self.reply({'error':'Book not found'},404)
                 if self.headers.get('Sec-Fetch-Dest') in (None, 'document'):  # skip offline-cache fetches
                     log.info('Opened %s: "%s"', parts[3], entry[0]['title'])
-                return self.content(generated_page(entry[0],parts[3]).encode(),'text/html; charset=utf-8')
-            if not path.startswith('/api/'): return super().do_GET()
+                return self.content(generated_page(entry[0],parts[3],role).encode(),'text/html; charset=utf-8')
+            if not path.startswith('/api/'):
+                self.bundled_manuscript(path)
+                return super().do_GET()
             if path=='/api/status':
                 backups=sorted(self.store.backups.glob('reader-*.sqlite3'))
                 return self.reply({'storage':'sqlite','reader':'original-python','version':APP_VERSION,'release':reader_release(),'backupIntervalSeconds':self.store.interval,'backupCount':len(backups),'lastBackup':backups[-1].name if backups else None,'backupError':self.store.last_error})
-            if path=='/api/books': return self.reply([e['book'] for e in self.store.entries()])
-            if path=='/api/export': return self.reply({'format':'translation-reader','version':1,'books':self.store.entries()})
+            if path=='/api/me':
+                email=self.person()[0]
+                return self.reply({'access':self.access.enabled,'email':email,'owner':self.access.is_owner(email)})
+            if path=='/api/books':
+                with self.store.connect() as db: roles=self.access.roles(db,self.person()[0])
+                books=[e['book'] for e in self.store.entries()]
+                return self.reply(books if roles is None else [dict(book,role=roles[book['id']]) for book in books if book['id'] in roles])
+            if path=='/api/export':
+                self.require_owner()
+                return self.reply({'format':'translation-reader','version':1,'books':self.store.entries()})
             if len(parts)==5 and parts[2]=='books' and parts[4]=='live': return self.wait_live(parts[3])
+            if len(parts)==5 and parts[2]=='books' and parts[4]=='members':
+                if not self.access.enabled:return self.reply({'error':'Not found'},404)
+                with self.store.connect() as db:
+                    self.require(db,parts[3],editor=True)
+                    return self.reply(self.access.members(db,parts[3]))
             if len(parts) in (4,5) and parts[2]=='books':
+                role=self.check(parts[3])
                 entry=self.get_entry(parts[3])
                 if not entry: return self.reply({'error':'Book not found'},404)
+                if role==VIEWER: entry=(entry[0],for_viewer(entry[1]),entry[2])
                 if len(parts)==5 and parts[4] not in ('state','bundle'):return self.reply({'error':'Not found'},404)
                 return self.reply({'book':entry[0],'state':entry[1],'email':self.person()[0]} if parts[-1]=='bundle' else entry[1] if parts[-1]=='state' else entry[0])
             self.reply({'error':'Not found'},404)
+        except Refused as error:
+            self.reply({'error':str(error)},error.status)
         except Exception as error:
             log.exception('Read failed for %s', path);self.reply({'error':'Could not load the book'},500)
+
+    def do_HEAD(self):
+        path=urlparse(self.path).path
+        try:
+            self.signed_in(path)
+            self.bundled_manuscript(path)
+        except Refused as error: return self.send_error(error.status)
+        super().do_HEAD()
+
+    def bundled_manuscript(self,path):
+        # A site built with the current manuscript would show it to everyone.
+        path=unquote(path)
+        if self.access.enabled and ('current-book.json' in path or 'legacy' in path):raise Refused(404,'Not found')
 
     def do_POST(self): self.mutate()
     def do_PUT(self): self.mutate()
@@ -357,6 +423,7 @@ class Handler(SimpleHTTPRequestHandler):
             if not 0<length<=100*1024*1024:return self.reply({'error':'Invalid request size'},413)
             data=json.loads(self.rfile.read(length),parse_constant=lambda _: (_ for _ in ()).throw(ValueError('Invalid number')))
             path=urlparse(self.path).path
+            self.signed_in(path)
             if self.command=='POST' and path=='/api/preview':
                 # Isolate custom regex parsing and Word extraction with a hard timeout.
                 result=subprocess.run([sys.executable,__file__,'--parse'],input=json.dumps(data),capture_output=True,text=True,timeout=15)
@@ -365,16 +432,19 @@ class Handler(SimpleHTTPRequestHandler):
                 log.info('Previewed upload "%s": %d chapters', data.get('name',''), len(preview.get('chapters',[])))
                 return self.reply(preview)
             if self.command=='POST' and path=='/api/import':
-                books=self.store.import_entries(data['books'])
+                email=self.person()[0] if self.access.enabled else ''
+                books=self.store.import_entries(data['books'],lambda db,id:self.access.created(db,id,email),email)
                 self.store.changed()
                 log.info('Imported %d book%s: %s', len(books), '' if len(books)==1 else 's', ', '.join('"%s"' % b['title'] for b in books))
                 return self.reply(books,201)
             if self.command=='POST' and path=='/api/backup':
+                self.require_owner()
                 name=self.store.backup()
                 log.info('Library snapshot written on request: %s', name)
                 return self.reply({'backup':name})
             parts=path.split('/')
             if self.command=='DELETE' and len(parts)==4 and parts[1:3]==['api','books']:
+                self.check(parts[3],editor=True)
                 if data.get('confirmation') != 'I am an idiot sandwich':
                     raise ValueError('The confirmation phrase did not match.')
                 expected = data.get('expectedRevision')
@@ -382,20 +452,35 @@ class Handler(SimpleHTTPRequestHandler):
                     raise ValueError('A book revision is required.')
                 with self.store.connect() as db:
                     db.execute('BEGIN IMMEDIATE')
+                    self.require(db,parts[3],editor=True)
                     row = db.execute('SELECT revision, book FROM books WHERE id=?', (parts[3],)).fetchone()
                     if not row: return self.reply({'error':'Book not found'},404)
                     if expected != row[0]:
                         log.warning('Removal refused for "%s": the book changed', json.loads(row[1])['title'])
                         return self.reply({'error':'This book changed. Check the latest version before deleting it.','conflict':True},409)
                     db.execute('DELETE FROM books WHERE id=?', (parts[3],))
+                    self.access.deleted(db,parts[3])
                 self.store.changed()
                 self.live.replaced(parts[3],row[0])
                 log.info('Removed book "%s"', json.loads(row[1])['title'])
                 return self.reply({'deleted':True})
             if self.command=='POST' and len(parts)==5 and parts[2]=='books' and parts[4]=='leave':
+                self.check(parts[3])
                 self.live.release(parts[3],data['session'])
                 return self.reply({'left':True})
             if self.command!='PUT' or len(parts)!=5 or parts[2]!='books':return self.reply({'error':'Not found'},404)
+            self.check(parts[3],editor=True)
+            if parts[4]=='members':
+                if not self.access.enabled:return self.reply({'error':'Not found'},404)
+                with self.store.connect() as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    self.require(db,parts[3],editor=True)
+                    email=self.access.change(db,parts[3],data['email'],data['role'])
+                    members=self.access.members(db,parts[3])
+                self.store.changed()
+                self.live.member_changed(parts[3],email,data['role']==EDITOR,bool(data['role']))
+                log.info('Access to book %s: %s is now %s', parts[3], email, data['role'] or 'removed')
+                return self.reply(members)
             if parts[4]=='release':
                 self.live.release(parts[3],data['session'],data['chapter'])
                 return self.reply({'released':True})
@@ -403,12 +488,17 @@ class Handler(SimpleHTTPRequestHandler):
                 room=self.live.room(parts[3])
                 if not room:return self.reply({'error':'Reconnect before editing this chapter.'},503)
                 taken=self.live.take(room,data['session'],data['chapter'])
+                try: self.check(parts[3],editor=True)
+                except Refused:
+                    self.live.release(parts[3],data['session'],data['chapter'])
+                    raise
                 email,name=self.person(data.get('name',''))
                 log.info('%s took over chapter %s', name or 'Someone', data['chapter'])
                 with room.changed: view,missing={**room.view(data['session']),'revision':room.revision,'taken':taken},room.missing(data['revision'])
                 return self.live_reply(parts[3],email,view,missing)
             with self.store.connect() as db:
                 db.execute('BEGIN IMMEDIATE')
+                self.require(db,parts[3],editor=True)
                 row=db.execute('SELECT book,state,revision FROM books WHERE id=?',(parts[3],)).fetchone()
                 if not row:return self.reply({'error':'Book not found'},404)
                 book,state,revision=json.loads(row[0]),json.loads(row[1]),row[2]
@@ -511,6 +601,8 @@ class Handler(SimpleHTTPRequestHandler):
                 else:return self.reply({'error':'Not found'},404)
             self.store.changed();live();event()
             self.reply(result)
+        except Refused as error:
+            self.reply({'error':str(error)},error.status)
         except subprocess.TimeoutExpired:
             log.warning('Upload preview timed out after 15 seconds')
             self.reply({'error':'Parsing took too long. Simplify the heading pattern.'},400)
@@ -536,12 +628,14 @@ def main():
     store=Store(args.data,int(os.environ.get('BACKUP_INTERVAL_SECONDS','300')),
                 int(os.environ.get('BACKUP_KEEP','96')),
                 portable_json=os.environ.get('PORTABLE_JSON_SNAPSHOTS')=='1')
+    access=Access(store,os.environ.get('OWNER_EMAIL',''))
     stop=threading.Event();threading.Thread(target=store.run_backups,args=(stop,),daemon=True).start()
-    server=ThreadingHTTPServer((args.host,args.port),partial(Handler,store=store,live=Live(),directory=args.site))
+    server=ThreadingHTTPServer((args.host,args.port),partial(Handler,store=store,live=Live(),access=access,directory=args.site))
     def shutdown(signum,frame):
         stop.set();threading.Thread(target=server.shutdown,daemon=True).start()
     signal.signal(signal.SIGTERM,shutdown);signal.signal(signal.SIGINT,shutdown)
     log.info('Kersimmy %s (release %s) on http://%s:%d', APP_VERSION, reader_release()[:12], args.host, args.port)
+    log.info('Sharing: %s', 'on, and sign-in is required' if access.enabled else 'off. Set OWNER_EMAIL to turn it on')
     log.info('Library: %d books in %s', len(store.entries()), store.path)
     log.info('Server snapshots every %s, keeping the newest %d, in %s',
              f'{store.interval // 60} min' if store.interval % 60 == 0 else f'{store.interval} s', store.keep, store.backups)

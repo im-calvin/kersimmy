@@ -383,6 +383,8 @@ def test_comment_controls_follow_the_passage_and_leave_it_visible(reader):
         select(page, start, start + 7)
         expect(button).to_be_visible()
         passage = editor.evaluate('el => getSelection().getRangeAt(0).getBoundingClientRect().toJSON()')
+        # The button may still be at the previous passage for a moment.
+        page.wait_for_function('top => Math.abs(commentAdd.getBoundingClientRect().top - top) <= 8', arg=passage['top'])
         position = button.bounding_box()
         assert 0 < position['x'] - passage['right'] <= 8
         assert abs(position['y'] - passage['top']) <= 8

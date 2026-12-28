@@ -48,6 +48,14 @@
       <button type="button" id="recheck-import">Recheck import</button>
     </div>
     <p id="book-settings-status" role="status"></p>
+    <section id="share" hidden>
+      <h3>Share</h3>
+      <div class="share-row"><input id="share-email" type="text" inputmode="email" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="320" aria-label="Email" placeholder="Email">
+        <select id="share-role" aria-label="Role"><option value="editor">Editor</option><option value="viewer">Viewer</option></select>
+        <button type="button" id="share-add">Add</button></div>
+      <ul id="share-people"></ul>
+      <p id="share-error" class="error" role="alert"></p>
+    </section>
     <h3>Chapters and volumes</h3>
     <p>Select chapters, enter a volume name, then apply. Leave the name empty to remove their volume.</p>
     <div class="volume-controls"><label>Volume name<input id="volume-name" list="volume-names" maxlength="200"></label><datalist id="volume-names"></datalist><button type="button" id="assign-volume">Apply to selected</button></div>

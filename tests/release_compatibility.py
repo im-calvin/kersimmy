@@ -30,14 +30,14 @@ def build_site(repo, site):
 
 
 @contextmanager
-def serve(repo, site, data, port, version, log):
+def serve(repo, site, data, port, version, log, **env):
     base = f'http://127.0.0.1:{port}'
     with log.open('w+') as output:
         process = subprocess.Popen([
             sys.executable, str(repo / 'tools/reader_server.py'),
             '--port', str(port), '--site', str(site), '--data', str(data),
         ], stdout=output, stderr=subprocess.STDOUT,
-            env={**os.environ, 'READER_RELEASE': version})
+            env={**os.environ, 'OWNER_EMAIL': '', 'READER_RELEASE': version, **env})
         try:
             for _ in range(100):
                 if process.poll() is not None:
@@ -179,7 +179,32 @@ def check_release(previous_ref):
                 assert rolled_back['state']['times'] == updated_times
                 for key in ('comments', 'alignmentGroups', 'reviewEnglish', 'commentAuthor'):
                     assert rolled_back['state'][key] == state[key], key
-        print(f'Passed {previous_ref} → working tree → new release → {previous_ref}')
+            check_sharing(client.request, previous, old_site, new_site, data, port, log)
+        print(f'Passed {previous_ref} → working tree → new release → {previous_ref}, and the same with sharing on')
+
+
+def check_sharing(client, previous, old_site, new_site, data, port, log):
+    base = f'http://127.0.0.1:{port}'
+    as_person = lambda name: {'Cf-Access-Authenticated-User-Email': f'{name}@example.com'}
+    books = lambda name: [book['id'] for book in client.get(base + '/api/books', headers=as_person(name)).json()]
+    shared = lambda: serve(ROOT, new_site, data, port, 'c' * 40, log, OWNER_EMAIL='owner@example.com')
+    with shared():
+        before = books('owner')
+        assert before and client.get(base + '/api/books').status == 403
+        assert books('guest') == []
+        assert client.put(f'{base}/api/books/{before[0]}/members', headers=as_person('owner'),
+                          data={'email': 'guest@example.com', 'role': 'viewer'}).ok
+        assert books('guest') == before[:1]
+        kept = client.get(f'{base}/api/books/{before[0]}/state', headers=as_person('owner')).json()
+    with serve(previous, old_site, data, port, '', log):
+        assert client.get(f'{base}/api/books/{before[0]}/state').json() == kept
+        copy = client.get(f'{base}/api/books/{before[0]}').json()
+        added = client.post(base + '/api/import', data={'books': [{'book': copy}]}).json()[0]['id']
+    with shared():
+        assert set(books('owner')) == {*before, added}
+        assert books('guest') == before[:1]
+
+
 
 
 if __name__ == '__main__':

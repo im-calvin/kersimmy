@@ -177,6 +177,20 @@ class Live:
             room.notify()
             return True
 
+    def member_changed(self, id, email, editor, member):
+        """Wake a person whose access changed, and free chapters they may not edit."""
+        room = self.room(id)
+        if not room:
+            return
+        with room.changed:
+            theirs = [sid for sid, session in room.sessions.items() if session['email'] == email]
+            if not editor:
+                room.locks = {no: lock for no, lock in room.locks.items() if lock['session'] not in theirs}
+            if not member:
+                for sid in theirs:
+                    del room.sessions[sid]
+            room.notify()
+
     def release(self, id, sid, chapter=None):
         """Free one chapter, or leave the book when no chapter is given."""
         room = self.room(id)

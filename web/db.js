@@ -11,6 +11,10 @@ async function api(path, method = 'GET', body) {
   return result;
 }
 export const listBooks = () => api('books');
+export const whoAmI = () => api('me');
+export const exportLibrary = async () => (await api('export')).books;
+export const listMembers = id => api('books/' + encodeURIComponent(id) + '/members');
+export const setMember = (id, email, role) => api('books/' + encodeURIComponent(id) + '/members', 'PUT', {email, role});
 export const getBook = id => api('books/' + encodeURIComponent(id));
 export const setBookIcon = (id, icon) => api('books/' + encodeURIComponent(id) + '/icon', 'PUT', {icon});
 export const deleteBook = (id, expectedRevision, confirmation) =>

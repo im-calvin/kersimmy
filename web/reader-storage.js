@@ -7,8 +7,10 @@ window.readerStart = async function(config, startOriginal) {
   enableEditors(false);
   // Read-only mode is a per-browser choice made in the library. It never sends
   // state to the server; only this reader's place is kept, in this browser.
-  const readOnly=(()=>{try{return window.localStorage.getItem('kersimmy-read-only')==='1'}catch{return false}})();
+  // Viewers of a shared book always get the same page.
+  const readOnly=config.viewer||(()=>{try{return window.localStorage.getItem('kersimmy-read-only')==='1'}catch{return false}})();
   if(readOnly)document.documentElement.dataset.readOnly='';
+  if(config.viewer)document.documentElement.dataset.viewer='';
   const viewKey='kersimmy-read-only-view:'+config.id;
   const viewSuffixes=['draft:cur','draft:pos','draft:off','draft:fs','draft:wpp','draft:sync','sync:mode','sync:fs'];
   function rememberView(){
@@ -299,6 +301,13 @@ window.readerStart = async function(config, startOriginal) {
   }
   // Closing notices can be lost, so a reloaded tab also reports its earlier self.
   const leftKey='reader-left:'+config.id;
+  // Deleted, no longer shared, or signed out. Unsent work stays on this device.
+  async function lostAccess(){
+    window.readerCommit?.();
+    if(!pending&&!saving&&!conflicts.chapters.length&&!conflicts.review.length&&!window.readerHasUnsaved?.()){location.href='/';return}
+    recover();blocked=true;clearTimeout(timer);room={people:[],locks:{}};renderRoom();
+    show('You can no longer open this book. Your unsaved work is on this device.',true);
+  }
   async function live(){
     let failures=0, left=null;
     try{left=window.sessionStorage.getItem(leftKey);window.sessionStorage.removeItem(leftKey)}catch{}
@@ -315,8 +324,10 @@ window.readerStart = async function(config, startOriginal) {
       if(pull)query.set('revision',state.revision||0);
       try{
         const response=await fetch('/api/books/'+config.id+'/live?'+query,{cache:'no-store',signal:controller.signal});
+        if(response.status===404||response.status===403){await lostAccess();return}
         if(!response.ok)throw Error('Live updates unavailable');
         const data=await response.json();
+        if(data.role&&(data.role==='viewer')!==!!config.viewer){window.readerCommit?.();if(pending)recover();location.reload();return}
         failures=0;left=null;
         if(offline&&!pending){offline=false;settled()}
         const release=response.headers.get('X-Kersimmy-Release');
@@ -494,7 +505,8 @@ window.readerStart = async function(config, startOriginal) {
     suppress=true;await startOriginal();suppress=false;
     enableEditors(!readOnly);started=true;renderRoom();
     document.title=book.title+' · '+(readOnly?'Read-only':config.mode==='review'?'Review':'Draft');
-    if(readOnly)show('Read-only. Nothing on this page is saved to the server. Turn off read-only mode in the Library to edit.',false,'readonly');
+    if(config.viewer)show('View only',false,'readonly');
+    else if(readOnly)show('Read-only. Nothing on this page is saved to the server. Turn off read-only mode in the Library to edit.',false,'readonly');
     else if(offline){if(pending)timer=setTimeout(save,1500);offlineStatus.hidden=false;show('Offline. Changes are saved on this device.');}
     else if(saved)save();
     else show('Synced to server');

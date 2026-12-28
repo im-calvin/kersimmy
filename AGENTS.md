@@ -83,6 +83,15 @@ still changes on both sides, as after offline work, only that chapter waits for
 **Keep mine** or **Use other version**. Place, display settings, Word comment
 author, time and daily totals belong to each person.
 
+Setting `OWNER_EMAIL` turns on per-book access by Cloudflare email; local use
+leaves it unset and nothing changes. Then every request except `/api/status` needs
+an email. An **Editor** can do everything in a book, including sharing and deleting
+it. A **Viewer** gets the read-only page and the server refuses their writes.
+Anyone else sees no book and gets 404. Whoever adds a book is its first Editor, a
+book keeps at least one, and the library owner stays an Editor of older books and
+books they added. Only the library owner can back up or snapshot the library.
+Manage people under **Book settings → Share**.
+
 The hosted glossary is saved in `state.glossary` and shared by everyone who
 opens the book. Terms from earlier browser-only releases upload on first open;
 the old browser copy is kept. Underlined Chinese terms show
@@ -160,6 +169,9 @@ actual browser localStorage. `dist/` alone is not a standalone hosted app.
 - `tools/reader_changes.py` and `web/reader-changes.js`: the merge rules for one
   person's changes, in Python and JavaScript. Change both together.
 - `tools/reader_live.py`: in-memory presence, chapter locks and update waits.
+- `tools/reader_access.py`: roles, sharing rules, the `members` table and what
+  viewers must not receive. Every book route in `reader_server.py` must call
+  `check` or `require`; add new routes to the role table in `tests/test_access.py`.
 - `tools/draft_collab.py`: hosted chapter bar styles and the in-place refresh that
   keeps scroll, selection and open comments.
 - `tools/restore_reader.py`: offline database restore; snapshot existing DB first.
@@ -309,10 +321,16 @@ Recovery written by earlier releases is still read. The older whole-book
 `PUT /state` with `expectedRevision` still works for tabs from earlier releases.
 
 People are identified by the `Cf-Access-Authenticated-User-Email` header; it
-labels work and is not access control. Without it the reader is the owner. The
+labels work, and decides access when `OWNER_EMAIL` is set. It is trustworthy only
+behind Cloudflare Access with the port bound to loopback. Without it the reader is
+the owner. The
 owner's personal fields stay at the top level of the state, so an earlier release
 can read them. Everyone else's are in `state.people[email]`. The first signed-in
-person who saves becomes `state.owner`. Presence and locks are not stored.
+person who saves becomes `state.owner`, or `OWNER_EMAIL` when it is set. New books
+use the email of whoever added them; a restored backup keeps its original owner.
+`members(book_id, email, role, protected)` is a separate table that earlier releases
+ignore. Books without members go to the library owner at startup. JSON backups leave
+out sharing but include the emails in `state.people`. Presence and locks are not stored.
 Clean pages apply remote changes in place. Book settings and new releases reload
 clean pages; unsaved work and open dialogs block that reload. The hosted draft can reload offline after the toolbar status menu shows
 **Available offline**. Keep retry and recovery actions accessible from that menu.
@@ -411,14 +429,17 @@ keyboard behavior. `tests/test_volumes.py` covers import, book settings, and
 deletion confirmation. `tests/test_progress.py` covers daily tracking,
 glossary shortcuts, and the locked source pane. `tests/test_collab.py` covers
 locks, takeover, live updates, comment and glossary merges, chapter conflicts and
-per-person data with two signed-in browsers; `tests/test_sync.py` covers lost
+per-person data with two signed-in browsers; `tests/test_access.py` covers every
+role on every route and sharing; `tests/test_sync.py` covers lost
 replies. `tests/test_vocabulary.py` covers Find.
 Run `.venv/bin/python tests/release_compatibility.py --previous-ref <ref>` against
 the previous production release when changing persistence or release handling.
 The check covers SQLite upgrade and rollback, version-1 JSON restore, and pending
 offline edits. `tests/backup_compatibility.py --backup <file> --previous-ref <ref>`
 runs a real book backup through upgrade, shared editing, rollback and upgrade on
-disposable servers. Keep backups outside the repository; they contain manuscripts. Verify the running release through `/api/status` on the deployment
+disposable servers. The normal suite does this for every backup in the ignored
+`backups/test-books/` folder, starting from `origin/main`. Run it locally before a
+push, since GitHub skips it. Never commit those backups; they contain manuscripts. Verify the running release through `/api/status` on the deployment
 host when reporting production compatibility.
 Failure traces and screenshots go to `test-results/`.
 

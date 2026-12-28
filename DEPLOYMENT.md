@@ -146,10 +146,19 @@ Docker volume at `/data`.
    Run `curl -fsS http://127.0.0.1:8888/api/status` on the Docker host, then
    confirm the public hostname requires Access sign-in and opens the library.
    Access adds the signed-in email to each request, which gives each person
-   their own place, time and name. The first person to save in a book after this
-   upgrade keeps its existing time and graph, so save a small edit in each book
-   before inviting others.
+   their own place, time and name.
    [Cloudflare tunnel routing](https://developers.cloudflare.com/tunnel/concepts/routing/)
+5. Set `OWNER_EMAIL` in the Arcane project to the email you sign in with, then
+   redeploy. You become an Editor of every existing book and keep its time and
+   graph. The server log shows `Sharing: on`. Everyone else sees only books shared
+   with them. Keep **Protect with Access** on and port 8888 bound to `127.0.0.1`,
+   since the app trusts the email Cloudflare sends.
+6. To add someone, allow their email in the Cloudflare Access policy, then add it
+   under **Book settings → Share** in each book.
+
+   Removing someone does not delete an offline copy or export they already have.
+   Rolling back to a release without sharing shows every book to everyone who
+   passes Cloudflare; the sharing list returns with the newer release.
 
 ### Updates and rollback
 

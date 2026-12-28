@@ -1,7 +1,7 @@
 """Take a real book backup through upgrade, shared editing, rollback and upgrade.
 
 The backup is only read. It is imported into disposable servers, and reports name
-fields and chapters, never their text. Keep backups outside this repository.
+fields and chapters, never their text. Never commit a backup.
 """
 import argparse
 import copy
@@ -155,7 +155,7 @@ def run(backup, previous_ref):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--backup', required=True, help='Version-1 JSON book backup, kept outside the repository')
+    parser.add_argument('--backup', required=True, help='Version-1 JSON book backup')
     parser.add_argument('--previous-ref', required=True, help='Git tag or commit for the deployed release')
     args = parser.parse_args()
     run(args.backup, args.previous_ref)

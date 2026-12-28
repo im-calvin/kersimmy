@@ -1,4 +1,4 @@
-import {previewManuscript, getBundle, setVolumes, updateImport, deleteBook, setBookIcon} from './db.js';
+import {previewManuscript, getBundle, setVolumes, updateImport, deleteBook, setBookIcon, whoAmI, exportLibrary, listMembers, setMember} from './db.js';
 const stripHeading = text => text.replace(/^\s*(?:Chapter|Ch\.?)\s+\d+[^\n]*\n/i, '').trim();
 import {listBooks, serverMode, migrateBrowserLibrary, backupServer, serverStatus, getBook, getState, importBooks, backupPayload, readBackup, download, filename, stamp} from './db.js';
 const $ = id => document.getElementById(id);
@@ -12,12 +12,18 @@ function element(tag, text, className) {
 }
 async function exportBooks(books) {
   const entries = await Promise.all(books.map(async book => ({book:await getBook(book.id) || book, state:await getState(book.id)})));
-  download(`${books.length === 1 ? filename(books[0].title) : 'library'}-${stamp()}.json`, JSON.stringify(backupPayload(entries), null, 2));
+  saveBackup(entries, books.length === 1 ? filename(books[0].title) : 'library');
+}
+function saveBackup(entries, name) {
+  download(`${name}-${stamp()}.json`, JSON.stringify(backupPayload(entries), null, 2));
   message('Backup downloaded. Restore it here or on another device to continue.');
 }
 // Read-only mode is a per-browser choice. Drafts opened here never save.
 const READ_ONLY_KEY = 'kersimmy-read-only';
 function readOnlyMode() { try { return window.localStorage.getItem(READ_ONLY_KEY) === '1'; } catch { return false; } }
+function showOwnerTools() {
+  for (const id of ['backup-library', 'snapshot-library']) if ($(id)) $(id).hidden = !me.owner;
+}
 function applyReadOnly() {
   const on = readOnlyMode();
   $('read-only').checked = on;
@@ -38,6 +44,7 @@ $('read-only').onchange = () => {
 addEventListener('storage', event => { if (event.key === READ_ONLY_KEY) { applyReadOnly(); renderLibrary().catch(() => {}); } });
 const bookCards = new Map();
 let libraryRefresh = 0;
+let me = {access:false, email:'', owner:true};
 
 async function readBookIcon(file) {
   if (file.size > 5 * 1024 * 1024) throw new Error('Choose an image smaller than 5 MB.');
@@ -83,9 +90,10 @@ function createBookCard(id) {
     const labels = [
       [counts, `${chapterCount} ${chapterCount === 1 ? 'chapter' : 'chapters'}`],
       [title, displayTitle],
-      [link, readOnlyMode() ? 'Read' : drafted ? 'Continue' : 'Open manuscript'],
+      [link, readOnlyMode() || book.role === 'viewer' ? 'Read' : drafted ? 'Continue' : 'Open manuscript'],
     ];
     for (const [node, text] of labels) if (node.textContent !== text) node.textContent = text;
+    settings.hidden = book.role === 'viewer';
     link.setAttribute('aria-label', `${link.textContent} ${displayTitle}`);
     if (book.icon && icon.getAttribute('src') !== book.icon) icon.src = book.icon;
     if (!book.icon) icon.removeAttribute('src');
@@ -247,7 +255,7 @@ $('import-form').onsubmit = async e => {
     await renderLibrary();
   } catch (error) { $('import-error').textContent = error.message; $('confirm-import').disabled = false; }
 };
-$('backup-library').onclick = async () => { try { await exportBooks(await listBooks()); } catch (e) { message(e.message, true); } };
+$('backup-library').onclick = async () => { try { saveBackup(await exportLibrary(), 'library'); } catch (e) { message(e.message, true); } };
 $('restore').onclick = () => $('restore-file').click();
 $('restore-file').onchange = async () => {
   try {
@@ -284,8 +292,44 @@ async function openBookSettings(id) {
   for(const chapter of organization.book.chapters)assignedVolumes[chapter.no]=chapter.volume||'';
   $('book-settings-name').value=organization.book.title;
   $('volume-name').value='';$('volumes-error').textContent='';
+  $('share').hidden=!me.access;
+  $('share-email').value='';$('share-role').value='editor';$('share-error').textContent='';
+  $('share-people').replaceChildren();
+  if(me.access)renderPeople(await listMembers(id));
   renderVolumes();$('volumes-dialog').showModal();
 }
+function renderPeople(people) {
+  $('share-people').replaceChildren(...people.map(({email,role,protected:kept}) => {
+    const row=element('li','','share-row'), picker=$('share-role').cloneNode(true), remove=element('button','Remove');
+    picker.removeAttribute('id');picker.value=role;picker.setAttribute('aria-label',`Role for ${email}`);
+    remove.type='button';remove.setAttribute('aria-label',`Remove ${email}`);
+    picker.disabled=remove.disabled=kept;
+    picker.onchange=()=>share(email,picker.value);
+    remove.onclick=()=>share(email,null);
+    row.append(element('span',email),picker,remove);
+    return row;
+  }));
+}
+async function share(email,role) {
+  const target=organization, id=target.book.id;
+  $('share-error').textContent='';
+  $('share').inert=true;
+  try {
+    const people=await setMember(id,email,role);
+    if(organization!==target)return;
+    if(email===me.email&&role!=='editor'){$('volumes-dialog').close();await renderLibrary();return}
+    renderPeople(people);
+    if($('share-email').value.trim().toLowerCase()===email.trim().toLowerCase())$('share-email').value='';
+  } catch(error) {
+    if(organization!==target)return;
+    $('share-error').textContent=error.message;
+    renderPeople(await listMembers(id).catch(()=>[]));
+  } finally { $('share').inert=false; }
+}
+$('share-add').onclick=async()=>{await share($('share-email').value,$('share-role').value);$('share-email').focus()};
+$('share-email').addEventListener('keydown',event=>{
+  if(event.key==='Enter'){event.preventDefault();$('share-add').click()}
+});
 function showSettingsIcon(icon) {
   const image = $('book-settings-icon');
   if (icon) image.src = icon;
@@ -403,6 +447,7 @@ $('volumes-form').onsubmit=async e=>{
 };
 for(const id of ['close-volumes','cancel-volumes'])$(id).onclick=()=>$('volumes-dialog').close();
 $('recheck-import').onclick=()=>{$('volumes-dialog').close();openImport(organization);};
+whoAmI().then(found => { me = found; showOwnerTools(); }).catch(() => {});
 renderLibrary().catch(e => message(`Could not open browser storage: ${e.message}`, true));
 fetch('current-book.json').then(async response => {
   if (!response.ok) return;
@@ -429,7 +474,9 @@ if (serverMode) {
   };
   const backup = element('button','Snapshot library on server');
   backup.onclick = async () => { try { const result = await backupServer(); message('SQLite snapshot created: ' + result.backup); } catch(e) { message(e.message,true); } };
+  backup.id = 'snapshot-library';
   actions.append(migrate,backup);
+  showOwnerTools();
   let libraryRelease;
   serverStatus().then(status => {
     libraryRelease = status.release;
